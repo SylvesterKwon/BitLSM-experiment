@@ -1,49 +1,30 @@
-"""Public BI benchmark — Taxpayer workload (frozen procurement, plan D5).
+"""Public BI benchmark, Taxpayer workload, frozen set.
 
-Source: cwida/public_bi_benchmark "Taxpayer" workbook (real data: the CMS
-Medicare Physician & Other Supplier PUF, despite the name). Instance pinned
-to Taxpayer_2 (integration plan D-T1: Taxpayer_10 — referenced by 12/22
-original queries — is lost from the Zenodo mirror; all 10 instances share a
-byte-identical schema, and ground-truth selectivities were measured on _2).
-Canonical table name: `taxpayer` — all 22 vendored queries retarget it.
+Source: cwida/public_bi_benchmark "Taxpayer" workbook (CMS Medicare Physician
+& Other Supplier PUF), pinned to instance Taxpayer_2. Canonical table name
+`taxpayer`, the target of all 22 vendored queries. MANIFEST.json pins the
+sha256 of the source .gz and the prepared file. verify_data() only verifies.
+Download and prep run via scripts/prepare_taxpayer.py.
 
-Frozen pin: workloads/sql/publicbi_taxpayer/MANIFEST.json records sha256 of
-the source .gz and the prepared file. verify_data() only verifies —
-download/prep is explicit via scripts/prepare_taxpayer.py (never silent).
+Source dialect: pipe-delimited, no quote character, NULL = literal `null`,
+indistinguishable from the string "null". Prep (PREP_VERSION) is
+byte-transparent. It asserts 28 fields per line, prepends rid (1-based line
+number) as surrogate PK, rewrites `null` -> \\N and escapes backslashes.
+BITLSM attr columns cannot be PK columns. The server charset stays latin1:
+UTF-8 source bytes pass through 1:1 and fit their Vertica octet widths.
 
-Source dialect (verified against the benchmark's MonetDB loader:
-`copy ... delimiters '|','\\n','' null as 'null'`): pipe-delimited, NO quote
-character (quotes are literal data; fields contain neither '|' nor
-newlines), NULL = literal `null`. A literal string value "null" is
-indistinguishable from NULL — ambiguity inherited from the benchmark.
-
-Prep (PREP_VERSION, binary/byte-transparent): stream-gunzip, assert exactly
-28 fields per line, prepend rid (1-based line number; surrogate PK —
-BITLSM attr columns cannot be PK columns, and the workbook has no natural
-key), rewrite `null` -> \\N, escape literal backslashes (LOAD DATA default
-ESCAPED BY '\\'). All engines load the byte-identical prepared file.
-
-Charset stays latin1 server-wide (D-T4: COMMON_ARGS untouched so SSB
-args_hash comparability holds). UTF-8 source bytes pass through
-byte-transparently: VARBINARY stores raw bytes, VARCHAR latin1 is a 1-byte
-charset. Vertica VARCHAR widths are octets, so latin1 char == byte keeps
-every value exactly within its declared width.
-
-Filter set (D-T3: union of predicate columns across the 22 queries — same
-rule as SSB), VARBINARY on every engine (BITLSM_INDEX requires binary
-strings; identical schema keeps engines comparable):
-  hcpcs_description, nppes_provider_city, nppes_provider_first_name,
-  nppes_provider_last_org_name, nppes_provider_state
+Filter columns, the union over the 22 queries: hcpcs_description,
+nppes_provider_city, nppes_provider_first_name, nppes_provider_last_org_name,
+nppes_provider_state. VARBINARY on every engine: BITLSM_INDEX needs binary
+strings.
 
 Index layouts:
-  std          — PK (rid) only
-  sk_v1        — std + one SK per filter column
-  bi_v1        — std + BITLSM_INDEX over the filter columns (bitlsm engine)
-  sk_bi_v1     — sk_v1 + bi coexisting (bitlsm engine): the deployment-
-                 realistic "add bi on top of conventional SKs" cell; pairs
-                 with plan=ignore_bi to isolate bi's marginal read benefit
-  composite_v1 — std + per-template optimal composites (COMPOSITE_INDEXES);
-                 upper bound on any realistic SK configuration
+  std          PK (rid) only
+  sk_v1        std + one SK per filter column
+  bi_v1        std + BITLSM_INDEX over the filter columns (bitlsm engine)
+  sk_bi_v1     sk_v1 + bi (bitlsm engine)
+  composite_v1 std + per-template composites (COMPOSITE_INDEXES), SK upper
+               bound
 """
 
 import gzip
@@ -65,10 +46,8 @@ PREP_VERSION = 1
 NULL_TOKEN = b"null"
 ZENODO_RECORD = "6344717"  # Public BI part 2
 
-# (column, mysql_type, not_null) — order == CSV field order == Vertica DDL
-# order (benchmark/Taxpayer/tables/*.table.sql; all 10 instances identical).
-# "Number of Records" (Tableau's synthetic always-1 column) is renamed
-# number_of_records; no query references it.
+# (column, mysql_type, not_null). Order == CSV field order == Vertica DDL
+# order. Tableau's "Number of Records" (always 1) is renamed number_of_records.
 COLUMNS = [
     ("number_of_records", "SMALLINT", True),
     ("average_Medicare_allowed_amt", "DOUBLE", False),
@@ -105,22 +84,10 @@ FILTER_COLUMNS = [
     "nppes_provider_last_org_name", "nppes_provider_state",
 ]
 
-# composite_v1 composites — every query template gets a composite over
-# exactly its sargable predicate columns (all-equality here; column order
-# within an index realizes the longest subset chain, ties broken toward
-# the chain absorbing more templates). Duplicate column sets collapse and
-# an index is omitted when its full sargable prefix is preserved verbatim
-# as the leading prefix of another (index-preserving merge): the chain
-# {first,last} < {first,last,state} < {+hcpcs} collapses into comp_01, and
-# {hcpcs,state} < {hcpcs,city,state} into comp_02. {last,state} and
-# {first,state} are not prefix-realizable inside comp_01 (first/state
-# intervene) -> dedicated comp_03/comp_04. Query-specific-best-configuration
-# candidates [Chaudhuri & Narasayya, VLDB'97] + index-preserving merges
-# [ICDE'99]; upper bound on any realistic SK configuration. q02 has no
-# WHERE and full-scans under every layout.
-# (name, columns, query templates it was designed for). The query list is
-# data, not a comment, because plan=force_composite binds against it: a
-# stale comment would silently measure the wrong index.
+# composite_v1: one composite per query template over its sargable predicate
+# columns, all equality here. Duplicates collapse. An index whose columns
+# are a leading prefix of another is omitted. Entries are (name, columns,
+# templates). plan=force_composite binds against the template list.
 COMPOSITE_INDEXES = [
     ("comp_01", ["nppes_provider_last_org_name",
                 "nppes_provider_first_name",
@@ -137,11 +104,11 @@ COMPOSITE_INDEXES = [
                 "nppes_provider_state"],
      ["q08", "q13"]),
 ]
-# q02 has no WHERE — no composite can help it, and it full-scans everywhere.
+# q02 has no WHERE and no composite.
 COMPOSITE_FOR_QUERY = {f"pbitax_{q}": name
                        for name, _, qs in COMPOSITE_INDEXES for q in qs}
 
-# Stream-counted from the Zenodo files (2026-07-28 feasibility study).
+# Row counts stream-counted from the Zenodo files.
 EXPECTED_ROWS_BY_INSTANCE = {1: 9_153_273, 2: 9_153_273}
 
 
@@ -243,9 +210,8 @@ class PbiTaxpayerWorkload(Workload):
         return ["rid"] + [c for c, _, _ in COLUMNS]
 
     def parse_row(self, line: bytes):
-        # The prepared file carries LOAD DATA's NULL token; the client
-        # protocol needs a real None instead. Values stay bytes so the
-        # connector sends them unconverted (see writer_proc).
+        # The prepared file carries LOAD DATA's NULL token. The client protocol
+        # needs None. Values stay bytes: the connector sends them unconverted.
         return tuple(None if v == b"\\N" else v
                      for v in line.rstrip(b"\n").split(b"|"))
 
@@ -265,8 +231,8 @@ class PbiTaxpayerWorkload(Workload):
 # ---- prep (called by scripts/prepare_taxpayer.py) ---------------------------
 
 def prepare(workload, log=print) -> dict:
-    """Deterministic source->prepared transform (byte-transparent, binary).
-    Returns the manifest fields."""
+    """Deterministic source->prepared transform, byte-transparent. Returns the
+    manifest fields."""
     ncols = len(COLUMNS)
     tmp = workload.prepared_path + ".tmp"
     rows = 0

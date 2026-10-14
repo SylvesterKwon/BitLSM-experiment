@@ -26,24 +26,24 @@ void ContWriter::AppendTo(std::string& out) const {
     const uint32_t hi = std::min(n, lo + kContBlockEntries);
     const uint32_t cnt = hi - lo;
     char* srec = out.data() + summary_start + b * kSummaryBytes;
-    std::memcpy(srec, &pts_[lo].v, 8);        // min (value-sorted)
+    std::memcpy(srec, &pts_[lo].v, 8);        // min, value-sorted
     std::memcpy(srec + 8, &pts_[hi - 1].v, 8);  // max
     PatchU32(out, summary_start + b * kSummaryBytes + 16, cnt);
-    // values area (value-sorted)
+    // values area, value-sorted
     PatchU32(out, summary_start + b * kSummaryBytes + 20,
              static_cast<uint32_t>(out.size() - region_base));
     for (uint32_t i = lo; i < hi; ++i) PutF64(out, pts_[i].v);
-    // rowId-sorted view of this block: (rowId, value-order position within block)
+    // rowId-sorted view of this block: (rowId, value-order position)
     rows_sorted.clear();
     for (uint32_t i = lo; i < hi; ++i) rows_sorted.push_back({pts_[i].r, i - lo});
     std::sort(rows_sorted.begin(), rows_sorted.end());
-    // perm: perm[value_pos] = posting ordinal (position in rowId-sorted list)
+    // perm[value_pos] = posting ordinal in the rowId-sorted list
     std::vector<uint16_t> perm(cnt);
     for (uint32_t j = 0; j < cnt; ++j) perm[rows_sorted[j].second] = static_cast<uint16_t>(j);
     PatchU32(out, summary_start + b * kSummaryBytes + 24,
              static_cast<uint32_t>(out.size() - region_base));
     for (uint32_t i = 0; i < cnt; ++i) PutU16(out, perm[i]);
-    // postings (ascending rowIds)
+    // postings, ascending rowIds
     PatchU32(out, summary_start + b * kSummaryBytes + 28,
              static_cast<uint32_t>(out.size() - region_base));
     PostingsBuilder pb;
@@ -85,13 +85,12 @@ uint64_t ContReader::Estimate(double lo, bool lo_inc, double hi, bool hi_inc) co
   if (!br.any) return 0;
   uint64_t sum = 0;
   for (uint32_t b = br.first_block; b <= br.last_block; ++b) sum += BlockCount(b);
-  return sum;  // boundary blocks counted whole -> upper bound (same nature as
-               // Cassandra's matched-leaf posting sum)
+  return sum;  // upper bound, boundary blocks fully counted
 }
 
 namespace {
-// One block's contribution: either whole postings (interior) or the subset of
-// posting ordinals whose values fall in range (boundary), via the permutation.
+// One block's rows. Interior: all postings. Boundary: the posting ordinals
+// whose values fall in range, via the permutation.
 class BlockCursor : public RowCursor {
  public:
   BlockCursor(const char* region, const char* srec, double lo, bool lo_inc,
@@ -127,8 +126,6 @@ class BlockCursor : public RowCursor {
         b = loi;
       }
       if (a >= b) return;
-      // Collect the posting ordinals of in-range values, sort, pick from the
-      // decoded posting list (LeafOrderMap-equivalent extraction).
       std::vector<uint16_t> ords;
       ords.reserve(b - a);
       for (uint32_t i = a; i < b; ++i) ords.push_back(GetU16(perm + i * 2));
@@ -137,7 +134,7 @@ class BlockCursor : public RowCursor {
       all.reserve(cnt);
       while (pc.Valid()) { all.push_back(pc.Row()); pc.Next(); }
       rows_.reserve(ords.size());
-      for (uint16_t o : ords) rows_.push_back(all[o]);  // ascending (ords asc, all asc)
+      for (uint16_t o : ords) rows_.push_back(all[o]);  // ords asc, all asc
     }
   }
   bool Valid() const override { return pos_ < rows_.size(); }
@@ -153,7 +150,7 @@ class BlockCursor : public RowCursor {
   uint32_t pos_ = 0;
 };
 
-// K-way min-heap merge over per-block cursors; rowIds are unique across blocks.
+// K-way min-heap merge over per-block cursors. RowIds are unique across blocks.
 class MergedCursor : public RowCursor {
  public:
   explicit MergedCursor(std::vector<std::unique_ptr<BlockCursor>> blocks)
@@ -196,7 +193,7 @@ std::unique_ptr<RowCursor> ContReader::OpenCursor(double lo, bool lo_inc,
   std::vector<std::unique_ptr<BlockCursor>> blocks;
   for (uint32_t b = br.first_block; b <= br.last_block; ++b) {
     const char* srec = summaries_ + b * kSummaryBytes;
-    // A block is interior when its whole [min,max] fits the query range.
+    // A block is interior when its [min, max] fits the query range.
     const double mn = GetF64(srec), mx = GetF64(srec + 8);
     const bool lo_ok = lo_inc ? (mn >= lo) : (mn > lo);
     const bool hi_ok = hi_inc ? (mx <= hi) : (mx < hi);

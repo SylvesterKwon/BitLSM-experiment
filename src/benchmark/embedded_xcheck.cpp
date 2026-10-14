@@ -1,14 +1,8 @@
-// Correctness cross-check: BitLSM vs the embedded and Embedded Postings baselines (both intersection modes).
-//
-// Gate before any performance use. Both engines MUST return identical match
-// counts for identical queries on identical data. To avoid a vacuous pass
-// (e.g. both engines returning 0 due to a read-visibility bug), every query is
-// also checked against an INDEPENDENT plain-C++ ground truth computed over the
-// newest-wins final state of the dataset.
-//
-// Flow mirrors the real two-phase write-then-read: write all records in order
-// (exercising duplicate-pk updates), Close() to flush memtable to SST, then
-// reopen and Scan() (exercising SST/UDI + table-iterator paths).
+// Correctness cross-check. bitlsm, embedded and embedded-postings in both
+// intersection modes must return identical match counts. Each is also checked
+// against an independent ground truth over the newest-wins final state.
+// Writes all records in order, with duplicate-pk updates, Close() flushes to
+// SST, then reopens and Scan()s.
 
 #include <algorithm>
 #include <cstdint>
@@ -41,13 +35,11 @@ struct Record {
                             // attr2: cat {x0..x99}
 };
 
-// ---- INDEPENDENT ground truth (plain C++, NOT EmbeddedCodec::Evaluate) ----
-// A query here is a flat-AND of conditions. We evaluate each condition by
-// directly comparing raw attrs, with the correct inclusive/exclusive bounds.
+// Independent ground truth. Each condition is compared on raw attrs with its
+// inclusive/exclusive bound.
 bool CondHolds(const QueryCondition& c, const Record& r) {
   const Attr& a = r.attrs[c.attr_idx];
   if (std::holds_alternative<std::string>(c.value)) {
-    // categorical equality
     const std::string& want = std::get<std::string>(c.value);
     const std::string& got = std::get<std::string>(a);
     return c.op == CompareOp::EQUAL && got == want;
@@ -69,8 +61,7 @@ bool CondHolds(const QueryCondition& c, const Record& r) {
   return false;
 }
 
-// Ground truth over the newest-wins final state. flat-AND query: every clause
-// is a single condition combined with AND.
+// Ground truth over the newest-wins final state.
 uint64_t ExpectedMatches(const BitLSMQuery& q,
                          const std::vector<Record>& records,
                          const std::map<std::string, size_t>& latest) {
@@ -79,7 +70,6 @@ uint64_t ExpectedMatches(const BitLSMQuery& q,
     const Record& r = records[kv.second];
     bool all = true;
     for (const auto& clause : q.clause_groups) {
-      // flat-AND: each clause has exactly one condition here.
       bool any = false;
       for (const auto& cond : clause) {
         if (CondHolds(cond, r)) {
@@ -114,7 +104,6 @@ int main(int argc, char** argv) {
   std::string sai_path = (argc > 3) ? argv[3] : "/tmp/xcheck_sai";
   std::string sai_il0_path = (argc > 4) ? argv[4] : "/tmp/xcheck_sai_il0";
 
-  // ---- Schema / options ----
   BitLSMOptions opts;
   opts.attr_num = 3;
   opts.attr_specs = {AttrSpec(bit_lsm::IndexType::kEquality, bit_lsm::PhysicalType::kVarBinary, 0), AttrSpec(bit_lsm::IndexType::kRange, bit_lsm::PhysicalType::kFloat, 8),
@@ -122,7 +111,7 @@ int main(int argc, char** argv) {
   opts.rho = 0.1;
   // read_seqno left at default for the write phase.
 
-  // ---- Deterministic dataset ----
+  // Deterministic dataset.
   const uint64_t N = 300000;
   std::mt19937 gen(12345);
   std::uniform_int_distribution<int> cat0(0, 7);      // c0..c7  (~1/8 each)
@@ -141,9 +130,7 @@ int main(int argc, char** argv) {
 
   for (uint64_t i = 0; i < N; ++i) {
     Record r;
-    // ~10% duplicate PKs: reuse an earlier pk with DIFFERENT attrs. The
-    // query-under-ingestion experiment overwrites existing keys with another
-    // record's values, so the gate does too.
+    // ~10% duplicate PKs with different attrs.
     if (!seen_pks.empty() && dup_roll(gen) < 0.10) {
       std::uniform_int_distribution<size_t> pick(0, seen_pks.size() - 1);
       r.pk = seen_pks[pick(gen)];
@@ -167,7 +154,7 @@ int main(int argc, char** argv) {
   std::cout << "dataset: " << N << " records, " << distinct_pks
             << " distinct pks (" << (N - distinct_pks) << " updates)\n";
 
-  // ---- Query battery (flat-AND) ----
+  // Query battery (flat-AND).
   struct QSpec {
     std::string name;
     BitLSMQuery query;
@@ -187,7 +174,7 @@ int main(int argc, char** argv) {
                      MakeQuery({{0, CompareOp::EQUAL, std::string("zzz")}})});
   queries.push_back({"Q6 attr1>=0 (all)",
                      MakeQuery({{1, CompareOp::GREATER_EQUAL, 0.0}})});
-  // Three attributes: with intersection_limit 2 the postings baseline
+  // Three attributes. With intersection_limit 2 the postings baseline
   // intersects two and post-filters the third, with 0 it intersects all.
   queries.push_back({"Q7 attr0=='c3' AND attr1 in [200,600) AND attr2=='x42'",
                      MakeQuery({{0, CompareOp::EQUAL, std::string("c3")},
@@ -199,13 +186,12 @@ int main(int argc, char** argv) {
                                 {1, CompareOp::GREATER_EQUAL, 900.0},
                                 {2, CompareOp::EQUAL, std::string("x7")}})});
 
-  // ---- Ground truth (independent) ----
   std::vector<uint64_t> expected(queries.size());
   for (size_t i = 0; i < queries.size(); ++i)
     expected[i] = ExpectedMatches(queries[i].query, records, latest);
 
-  // Anti-vacuous guard on the generator itself.
-  // Q1 (idx 0), Q2 (idx 1), Q6 (idx 5) must be non-zero, Q6 must equal all pks.
+  // Generator guard. Q1, Q2, Q6 must be non-zero and Q6 must equal the
+  // distinct pk count.
   if (expected[0] == 0 || expected[1] == 0 || expected[5] == 0) {
     std::cout << "FAIL: ground-truth degenerate (Q1/Q2/Q6 expected non-zero): "
               << "Q1=" << expected[0] << " Q2=" << expected[1]
@@ -218,7 +204,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // ---- Run each engine through the two-phase write-then-read ----
+  // Each engine: write phase, close, reopen, read phase.
   auto run_method = [&](const std::string& method, const std::string& path,
                         std::vector<std::string> extra) -> std::vector<uint64_t> {
     // Write phase.
@@ -236,7 +222,7 @@ int main(int argc, char** argv) {
     for (const auto& r : records) binding->Put(r.pk, r.attrs, empty_payload);
     binding->Close();  // flush memtable to SST
 
-    // Read phase: reopen with full visibility.
+    // Read phase. Reopen with full visibility.
     auto rbinding = experiment::CreateBinding(method);
     BitLSMOptions read_opts = opts;
     read_opts.read_seqno = rocksdb::kMaxSequenceNumber;
@@ -262,7 +248,6 @@ int main(int argc, char** argv) {
   std::vector<uint64_t> sai_il0 =
       run_method("embedded-postings", sai_il0_path, {"--intersection_limit", "0"});
 
-  // ---- Compare against ground truth ----
   bool ok = true;
   std::cout << "\n  query | expected | bitlsm | embedded | postings il2 | postings il0\n";
   std::cout << "  ---------------------------------------------------------------\n";

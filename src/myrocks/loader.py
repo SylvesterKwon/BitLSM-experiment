@@ -1,8 +1,8 @@
-"""Per-identity datadir loading (harness plan D2: datadir caching).
+"""Per-identity datadir loading with caching.
 
-ensure_loaded() is idempotent: identity -> deterministic datadir under
-data/sql/db/; init + CREATE + LOAD + ANALYZE run once, marked by LOADED.json.
-Subsequent runs just boot the cached datadir (seconds).
+ensure_loaded() is idempotent. identity -> deterministic datadir under
+data/sql/db/. init + CREATE + LOAD + ANALYZE run once, marked by LOADED.json.
+Later runs boot the cached datadir.
 """
 
 import json
@@ -14,21 +14,12 @@ import time
 from . import server as _server
 from .server import MysqldServer
 
-# One args set per engine, used for BOTH load and measurement runs so the
-# datadir identity stays tied to a single server configuration.
-#
-# Symmetric by the same rule the measurement profile follows: the same cache
-# budget, the same commit-flush relaxation, and neither engine throttled below
-# what the device can sustain. Every value here is set explicitly for both
-# sides -- relying on a compiled default on either engine is what produces a
-# one-sided setting, and a one-sided commit flush in particular turns the LSM
-# engines fsync-bound (see server_profile.py's docstring). Load time is not a
-# reported metric, but a fixture should not be built under a configuration the
-# measurement would reject.
+# Load-server args, one set per engine. Also used by run.py (plan mode).
+# Every value is set on both engines.
 LOAD_CACHE_BYTES = 2 << 30      # 2 GiB, both engines
-LOAD_IO_CAPACITY = 1000         # see server_profile.DEFAULTS for the rationale
+LOAD_IO_CAPACITY = 1000         # see server_profile.DEFAULTS
 LOAD_IO_CAPACITY_MAX = 2500
-LOAD_LSM_BACKGROUND_JOBS = 6    # see server_profile.DEFAULTS for the rationale
+LOAD_LSM_BACKGROUND_JOBS = 6    # see server_profile.DEFAULTS
 
 _COMMON = ["--skip-log-bin",
            "--character-set-server=latin1",
@@ -39,8 +30,8 @@ SERVER_ARGS = {
         "--innodb-flush-log-at-trx-commit=0",
         f"--innodb-io-capacity={LOAD_IO_CAPACITY}",
         f"--innodb-io-capacity-max={LOAD_IO_CAPACITY_MAX}"],
-    # rocksdb_rate_limiter_bytes_per_sec already defaults to 0 (unlimited),
-    # so the LSM engines need no counterpart to io-capacity here.
+    # No io-capacity counterpart: rocksdb_rate_limiter_bytes_per_sec defaults
+    # to 0 (unlimited).
     "myrocks": _COMMON + [
         f"--rocksdb-block-cache-size={LOAD_CACHE_BYTES}",
         "--rocksdb-flush-log-at-trx-commit=0",
@@ -52,10 +43,7 @@ MARKER = "LOADED.json"
 
 
 def datadir_for(identity: str) -> str:
-    # Read through the module rather than a name bound at import time, so
-    # server.DB_BASE is the single source of the fixture root. A copy taken
-    # here would keep pointing at the default after a caller relocated it,
-    # and the load would land somewhere other than where it is read from.
+    # Read through the module: a caller may reassign server.DB_BASE.
     return os.path.join(_server.DB_BASE, identity)
 
 
@@ -73,19 +61,9 @@ def fixture_build(identity: str) -> dict:
 
 
 def check_fixture_build(identity: str, build_kind: str = "release") -> None:
-    """Refuse a fixture written by a different engine than the one running.
-
-    A datadir's name encodes (workload, layout, engine, engine_params) and
-    nothing about the engine that wrote it, so a core change that alters the
-    on-disk SABI format leaves every fixture looking loaded and silently
-    reusable. Reading v7 SSTs with a v8 engine is not a version we support --
-    it is a broken measurement -- so this raises instead of warning, and the
-    remedy is to delete the datadir and let the runner rebuild it.
-
-    Strict on purpose: it compares the recorded build, not a format number the
-    harness cannot see from outside an SST. A core or adapter commit that could
-    not have changed the bytes still trips it, which costs a reload; a commit
-    that did change them and slipped through would cost a wrong result."""
+    """Refuse a fixture written by a different engine build. The datadir name
+    says nothing about the writer. Compares recorded commits. The remedy is
+    to delete the datadir."""
     was = fixture_build(identity)
     if not was:
         return
@@ -112,15 +90,14 @@ def server_for(workload, engine: str, index_layout: str,
                         extra_args=SERVER_ARGS[engine])
 
 
-# ROCKSDB_CFSTATS counters that are non-zero while the LSM still has
-# outstanding background work. Counters and flags only -- the pending-byte
-# estimate is a size, not a count, so it is reported but never summed in.
+# ROCKSDB_CFSTATS counters that are non-zero while the LSM has outstanding
+# background work. The pending-byte estimate is logged only.
 SETTLE_COUNTERS = ("COMPACTION_PENDING", "NUM_RUNNING_COMPACTIONS",
                    "MEM_TABLE_FLUSH_PENDING", "NUM_RUNNING_FLUSHES")
 SETTLE_BYTES = "ESTIMATE_PENDING_COMPACTION_BYTES"
 SETTLE_POLL_S = 2.0
-# One zero reading can be the gap between two scheduled jobs, so require the
-# backlog to stay empty for a while before calling the tree settled.
+# One zero reading can be the gap between two scheduled jobs. The backlog
+# must stay empty this long to count as settled.
 SETTLE_QUIET_S = 30.0
 SETTLE_TIMEOUT_S = 3600.0
 
@@ -135,12 +112,9 @@ def _cfstats_sum(cur, stat_types) -> int:
 
 
 def _wait_until_settled(cur, log, tag: str) -> str:
-    """Wait for leveled compaction to reach its own fixed point.
-
-    Issues no manual compaction: it only blocks until RocksDB reports no
-    pending or running compactions/flushes across every column family, which
-    is what DB::WaitForCompact() does natively. Returns the lsm_state marker.
-    """
+    """Block until RocksDB reports no pending or running compactions/flushes in
+    any column family. Issues no manual compaction. Returns the lsm_state
+    marker."""
     t0 = time.time()
     quiet_since = None
     while True:
@@ -164,32 +138,15 @@ def _wait_until_settled(cur, log, tag: str) -> str:
 
 
 
-# Building a B-tree's secondary indexes by inserting into them during the load
-# is what makes an InnoDB fixture take days: every row descends every index at
-# a random position, and once the change buffer fills at its 25%-of-pool cap
-# the absorbing stops. Creating the table with its primary key only, loading,
-# and adding the secondary indexes afterwards lets InnoDB build them by sorting
-# instead -- no random descent, and the pages come out full.
-#
-# This is not an advantage handed to one engine. The LSM fixtures already end
-# up sorted and densely packed, because compaction rewrites them that way
-# before lsm_state=settled is recorded; sorting InnoDB's indexes is how a
-# B-tree reaches the same kind of state. Leaving them insert-built is the
-# asymmetry, not removing it.
-#
-# Load time is not a reported metric (the write axis is measured by
-# ingest_run.py, which is untouched), so what matters here is the datadir this
-# produces, and it is the same table with the same indexes.
+# InnoDB secondary indexes are added after the load and built by sorting.
+# Insert-built, the load takes days once the change buffer fills.
 _KEY_RE = re.compile(r"^\s*(?:UNIQUE\s+)?KEY\s+`?(\w+)`?\s*\(([^)]*)\)\s*,?\s*$",
                      re.IGNORECASE)
 
 
 def _split_secondary_indexes(ddl: str):
-    """(CREATE TABLE without its KEY clauses, [ADD INDEX fragments]).
-
-    Returns the ddl unchanged and an empty list when there is nothing to
-    split, so a caller can always use the result.
-    """
+    """(CREATE TABLE without its KEY clauses, [ADD INDEX fragments]). Returns
+    the ddl unchanged and [] when there is nothing to split."""
     kept, adds = [], []
     for line in ddl.splitlines():
         m = _KEY_RE.match(line)
@@ -233,9 +190,8 @@ def ensure_loaded(workload, engine: str, index_layout: str,
         cur.execute(f"USE {workload.name}")
 
         rocks = engine in ("myrocks", "bitlsm")
-        # Deferred only for the B-tree: the LSM engines reach a sorted, densely
-        # packed state through compaction, and BitLSM's bitmap has to be
-        # present during the load to be built at all.
+        # Deferred only for InnoDB: a BITLSM_INDEX must exist during the load
+        # to be built.
         deferred = {}
         for table in workload.tables():
             ddl = workload.create_table_sql(table, engine, index_layout)
@@ -247,17 +203,16 @@ def ensure_loaded(workload, engine: str, index_layout: str,
 
         for table in workload.tables():
             csv_path = workload.data_file(table)
-            # bulk load writes SSTs directly and would bypass the memtable
-            # path that builds the SABI bitmap — bi tables load normally.
+            # Bulk load writes SSTs directly and skips the memtable path that
+            # builds the bitmap. bi tables load normally.
             bulk = rocks and table not in workload.bi_tables(index_layout)
             if bulk:
                 cur.execute("SET SESSION rocksdb_bulk_load_allow_unsorted=1")
                 cur.execute("SET SESSION rocksdb_bulk_load_allow_sk=1")
                 cur.execute("SET SESSION rocksdb_bulk_load=1")
             elif rocks:
-                # Non-bulk (bi) path: a 6M+-row LOAD in one transaction blows
-                # rocksdb_max_row_locks; periodic auto-commit releases locks.
-                # Partial commits are safe — any failure rebuilds the datadir.
+                # A multi-million-row LOAD in one transaction exceeds
+                # rocksdb_max_row_locks. Periodic auto-commit releases them.
                 cur.execute("SET SESSION rocksdb_commit_in_the_middle=1")
             t1 = time.time()
             cur.execute(workload.load_sql(table, csv_path))
@@ -288,19 +243,8 @@ def ensure_loaded(workload, engine: str, index_layout: str,
                 f"total rows {sum(counts.values())} != canonical "
                 f"{want_total} — aborting")
 
-        # LSM state for read-only measurement (D2: lsm_state=settled).
-        #
-        # Flush, then let leveled compaction reach its own fixed point: the
-        # shape the policy settles into once the level size targets are
-        # satisfied. Deliberately not a manual full-range compaction with
-        # bottommost rewriting -- that leaves the tree in the best read shape
-        # it can ever have, one no running system is in, and measuring reads
-        # there flatters every LSM cell.
-        #
-        # Same choice the C++ bindings already make in WaitForQuiescence()
-        # ("flush + WaitForCompact, no manual compaction", 338cb97). MyRocks
-        # exposes no sysvar for DB::WaitForCompact(), so we poll the per-CF
-        # properties it does publish through ROCKSDB_CFSTATS.
+        # Flush, then wait for leveled compaction to settle. No manual full
+        # compaction: it would leave a read shape no running system is in.
         lsm_state = "n/a"
         if rocks:
             cur.execute("SET GLOBAL rocksdb_force_flush_memtable_now = 1")
@@ -310,14 +254,9 @@ def ensure_loaded(workload, engine: str, index_layout: str,
             cur.execute(f"ANALYZE TABLE {table}")
             cur.fetchall()
 
-        # engine_params {"hist": <tag>}: server-level column histograms
-        # (default bucket count) on the workload's filter columns. Standard
-        # for SK-engine cells since 2026-07-29 (stats fairness: bitlsm gets
-        # its estimator, SK engines get histograms). Note the optimizer only
-        # consults histograms where index dives can't answer (non-indexed
-        # predicate columns) — on fully-indexed filter sets this is a
-        # deliberate null-op (verified: identical plans on taxpayer).
-        # Identity-forked so histogram-free baselines stay intact.
+        # engine_params {"hist": <tag>}: column histograms on the filter columns
+        # for innodb and myrocks. Consulted only where index dives cannot
+        # answer. Identity-forked.
         hist = "off"
         if engine in ("innodb", "myrocks") and (engine_params or {}).get("hist"):
             cols = workload.histogram_columns()
@@ -346,7 +285,7 @@ def ensure_loaded(workload, engine: str, index_layout: str,
         }
         cur.close()
         conn.close()
-    # written after clean shutdown so a crashed load never looks complete
+    # Written after shutdown. A crashed load leaves no marker.
     with open(os.path.join(datadir, MARKER), "w") as f:
         json.dump(marker, f, indent=2)
     log(f"[load:{identity}] done in {marker['load_seconds']}s")

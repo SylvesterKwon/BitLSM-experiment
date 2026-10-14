@@ -90,7 +90,7 @@ class UniformFilterGenerator:
 
 
 class TwoPointFilterGenerator:
-    """Generate filters by sampling two actual data points and using their values as range bounds."""
+    """Sample two rows and use their values as range bounds."""
 
     def __init__(self, df: pd.DataFrame, columns: list[Column], rng: np.random.Generator):
         self.rng = rng
@@ -98,8 +98,7 @@ class TwoPointFilterGenerator:
         self.n_rows = len(df)
         self.available_columns = [c for c in columns if c.name in df.columns]
 
-        # Pre-extract column values as numpy arrays for O(1) random access
-        # (avoids df.iloc which creates a full Series per call)
+        # numpy arrays: df.iloc would build a full Series per lookup.
         self._values: dict[str, np.ndarray] = {}
         self._isna: dict[str, np.ndarray] = {}
         for c in self.available_columns:
@@ -172,16 +171,9 @@ class TwoPointFilterGenerator:
 class GuidedTwoPointFilterGenerator:
     """Categorical-first attribute selection with guided range sampling.
 
-    For low-selectivity queries, blind two-point sampling rarely produces
-    a valid pair.  This generator:
-      1. Picks categorical (equality) attributes first.
-      2. Applies them to estimate the categorical selectivity.
-      3. Computes the remaining selectivity budget for range attributes.
-      4. Distributes the remaining budget across all range attributes
-         via geometric mean (each selects ``remaining^(1/n_range)``).
-      5. For each range attribute, samples a span from the pre-sorted
-         value array whose length is drawn uniformly from [lo_span, hi_span),
-         giving a natural spread of selectivities within the target band.
+    Equality attributes are sampled first. Their joint selectivity sets the
+    band left for the range attributes. Each range attribute then takes a
+    span of its sorted values sized to that band.
     """
 
     def __init__(self, df: pd.DataFrame, columns: list[Column], rng: np.random.Generator):
@@ -221,14 +213,12 @@ class GuidedTwoPointFilterGenerator:
         lo_pct = target_selectivity_percent["lo"]
 
         while True:
-            # --- Pick k attributes randomly ---
             chosen = list(self.rng.choice(pool, size=k, replace=False))
             chosen_eq = [c for c in chosen if c.filter_type == FilterType.EQUALITY]
             chosen_range = [c for c in chosen if c.filter_type == FilterType.RANGE]
 
-            # --- Inner loop: same attributes, re-roll values only ---
+            # Same attributes, re-roll values only.
             for _inner in range(max_retries):
-                # Step 1: eq values
                 filters = self._sample_eq_filters(chosen_eq) if chosen_eq else []
                 if len(filters) != len(chosen_eq):
                     continue
@@ -237,7 +227,7 @@ class GuidedTwoPointFilterGenerator:
                 if chosen_eq and cat_frac < hi_pct / 100.0:
                     continue
 
-                # Step 2: range filters with random selectivity split
+                # Range filters: remaining selectivity split by random weights.
                 if chosen_range:
                     remaining_sel = (lo_pct / 100.0) / cat_frac, (hi_pct / 100.0) / cat_frac
                     n_r = len(chosen_range)
@@ -267,7 +257,6 @@ class GuidedTwoPointFilterGenerator:
                         hi_val = sorted_vals[min(anchor + span, n - 1)]
                         filters.append(_build_range_filter(col, lo_val, hi_val))
 
-                # Step 3: validate filter count AND selectivity
                 if len(filters) != k:
                     continue
                 final_sel = compute_selectivity_percent(filters, self.df)
@@ -317,7 +306,7 @@ def compute_selectivity_percent(
     filters: list[dict],
     df: pd.DataFrame,
 ) -> float:
-    """Return the percentage of rows matching all filters (AND semantics)."""
+    """Percentage of rows matching every filter."""
     mask = pd.Series(True, index=df.index)
     for f in filters:
         attr = f["attr"]
@@ -339,10 +328,7 @@ def compute_most_selective_attr(
     filters: list[dict],
     df: pd.DataFrame,
 ) -> str | None:
-    """Return the attribute name whose filter matches the fewest rows (most selective).
-
-    Returns ``None`` when there are fewer than 2 filters (no choice to make).
-    """
+    """Attribute whose filter matches the fewest rows, or None with fewer than 2 filters."""
     if len(filters) < 2:
         return None
 

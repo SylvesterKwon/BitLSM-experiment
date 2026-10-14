@@ -1,11 +1,7 @@
 #pragma once
-// SAI per-SSTable index attached via RocksDB UserDefinedIndex.
-// Corresponds in ROLE to Cassandra's StorageAttachedIndexWriter + V1OnDiskFormat
-// per-column components (src/java/org/apache/cassandra/index/sai/disk/):
-// dense rowIds assigned in key order at flush/compaction
-// (StorageAttachedIndexWriter.java:277-288), one segment per SSTable (design D6).
-// Mirrors the embedded baseline's EmbeddedIndexBuilder/Reader/Factory structure
-// (src/bindings/embedded/embedded_index.h).
+// SAI per-SSTable index attached through RocksDB's UserDefinedIndex, mirroring
+// Cassandra's StorageAttachedIndexWriter and V1 per-column components: dense
+// rowIds assigned in key order at flush/compaction, one segment per SSTable.
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -28,22 +24,19 @@ class SAIIndexBuilder : public rocksdb::UserDefinedIndexBuilder {
                                const rocksdb::Slice* first_key_in_next_block,
                                const BlockHandle& block_handle,
                                std::string* separator_scratch) override;
-  // ValueType is UserDefinedIndexBuilder's NESTED enum (user_defined_index.h:40,
-  // members kValue/kTypeDeletion/...), resolved via inheritance — do NOT qualify
-  // as rocksdb::ValueType (that is the unrelated dbformat enum).
+  // ValueType is UserDefinedIndexBuilder's nested enum, not rocksdb::ValueType
+  // from dbformat. Do not qualify it.
   void OnKeyAdded(const rocksdb::Slice& key, ValueType type,
                   const rocksdb::Slice& value) override;
   rocksdb::Status Finish(rocksdb::Slice* index_contents) override;
 
  private:
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
-  uint32_t entries_total_ = 0;  // == next rowId; counts every entry (psum alignment)
+  bit_lsm::ValueLayout layout_{options_};  // built once, see SAICodec
+  uint32_t entries_total_ = 0;  // next rowId, counts every entry for psum alignment
   struct BlockEntry { uint32_t psum; uint64_t off; uint64_t size; };
   std::vector<BlockEntry> blocks_;
-  // Per-attr accumulators (index into these = attr_idx).
+  // Per-attr accumulators, indexed by attr_idx.
   std::vector<std::map<std::string, PostingsBuilder, std::less<>>> cat_terms_;
   std::vector<ContWriter> cont_;
   std::string blob_;  // owns the serialized result from Finish()
@@ -51,27 +44,19 @@ class SAIIndexBuilder : public rocksdb::UserDefinedIndexBuilder {
 
 class SAIIndexReader : public rocksdb::UserDefinedIndexReader {
  public:
-  // metadata_only=false (resident, the default): copies the whole blob and
-  // serves every query out of that copy -- byte-identical to the pre-ondemand
-  // behavior. metadata_only=true: parses ONLY the directory (Section-A psum +
-  // block handles, region offsets, entries_total) into owned vectors and
-  // retains NOTHING pointing into index_block; RocksDB then frees the raw
-  // block (RetainsIndexContents() == false) and pins just this reader in Rep,
-  // handing it the table via SetTable so queries can read blob ranges
-  // on demand (sai_ondemand.h) through the block cache.
+  // metadata_only=false: copies the blob and serves queries from the copy.
+  // metadata_only=true: parses only the directory (psum, block handles, region
+  // offsets, entries_total) into owned vectors, keeps no pointer into
+  // index_block, and reads blob ranges on demand through SetTable's table.
   SAIIndexReader(rocksdb::Slice& index_block,
                  const bit_lsm::BitLSMOptions& options,
                  bool metadata_only = false);
   std::unique_ptr<rocksdb::UserDefinedIndexIterator> NewIterator(
       const rocksdb::ReadOptions&) override {
-    return nullptr;  // scanning is driven by SAITableIterator, not this.
+    return nullptr;  // SAITableIterator drives the scan.
   }
-  // The block cache charges this on top of the raw block bytes
-  // (Block_kUserDefinedIndex::ApproximateMemoryUsage), so it must cover every
-  // heap structure the reader keeps resident: the blob copy plus the Section-A
-  // vectors parsed out of it in the constructor. Undercounting here leaks
-  // memory past the block_cache budget. (In metadata mode owned_ stays empty
-  // and the same expression counts just the directory vectors.)
+  // Charged to the block cache. Must cover every heap structure the reader
+  // keeps: the blob copy in resident mode plus the directory vectors.
   size_t ApproximateMemoryUsage() const override {
     return sizeof(*this) + owned_.capacity() +
            entry_count_psum.capacity() * sizeof(uint32_t) +
@@ -88,8 +73,7 @@ class SAIIndexReader : public rocksdb::UserDefinedIndexReader {
   std::unique_ptr<RowCursor> OpenCursor(const SAIFact& f) const;
   void Locate(uint32_t row, uint32_t& block_idx, uint32_t& ordinal) const;
   uint32_t EntriesTotal() const { return entries_total_; }
-  // Blob-relative attribute-region offsets (owned). Exposed for the
-  // on-demand differential test (sai_test_ondemand.cpp).
+  // Blob-relative attribute-region offsets. Exposed for sai_test_ondemand.
   const std::vector<uint32_t>& RegionOffsets() const { return region_off_; }
 
   std::vector<uint32_t> entry_count_psum;  // size B, cumulative through block i
@@ -99,9 +83,8 @@ class SAIIndexReader : public rocksdb::UserDefinedIndexReader {
   const char* Region(uint32_t attr_idx) const { return base_ + region_off_[attr_idx]; }
   bit_lsm::BitLSMOptions options_;
   bool metadata_only_ = false;
-  // Set once post-construction on the pinned path (metadata mode only); the
-  // table outlives this reader and supplies the file, the blob's handle and
-  // the cache-key base for on-demand reads.
+  // Metadata mode only, set once via SetTable. Supplies the file, blob handle
+  // and cache-key base for on-demand reads. Outlives this reader.
   const rocksdb::BlockBasedTable* table_ = nullptr;
   std::string owned_;             // resident mode: the blob copy
   const char* base_ = nullptr;    // resident mode: owned_.data()
@@ -117,10 +100,9 @@ class SAIIndexFactory : public rocksdb::UserDefinedIndexFactory {
   rocksdb::UserDefinedIndexBuilder* NewBuilder() const override;
   std::unique_ptr<rocksdb::UserDefinedIndexReader> NewReader(
       rocksdb::Slice& index_block) const override;
-  // True when ondemand_index is selected: NewReader then mints metadata-only
-  // readers, and the open path skips caching the raw blob it is about to
-  // discard. No format gate is needed (unlike SABI's v7 gate): the SAI blob
-  // layout is the same in both modes, so existing DBs work either way.
+  // True when ondemand_index is set. NewReader then makes metadata-only readers
+  // and the open path does not cache the raw blob. The blob layout is the same
+  // in both modes.
   bool ProducesMetadataOnlyReaders() const override {
     return options_.ondemand_index;
   }

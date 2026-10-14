@@ -1,7 +1,7 @@
 #pragma once
-// Open-loop schedule for qui_player's update thread: update i is due
-// i/rate seconds after t0. Pure arithmetic on nanoseconds so it is testable
-// without a clock; the driver feeds it steady_clock readings relative to t0.
+// Open-loop schedule for qui_player's update thread. Update i is due i/rate
+// seconds after t0. Pure arithmetic on nanoseconds. The caller supplies
+// steady_clock readings relative to t0.
 #include <cmath>
 #include <cstdint>
 
@@ -16,8 +16,7 @@ struct Pacer {
         std::llround(static_cast<double>(i) * 1e9 / rate));
   }
 
-  // Number of updates due strictly before `elapsed_ns`, i.e. those with
-  // DueNs(i) < elapsed_ns. At the end of a run of T seconds this is the
+  // Updates with DueNs(i) < elapsed_ns. After a run of T seconds this is the
   // scheduled total, ceil(T * rate).
   uint64_t ScheduledBy(int64_t elapsed_ns) const {
     if (elapsed_ns <= 0) return 0;

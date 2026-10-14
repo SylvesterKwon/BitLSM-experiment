@@ -1,6 +1,6 @@
-// Assert-based unit test for sai_index builder/reader driven WITHOUT RocksDB
-// tables: feed encoded rows through the UDI callbacks directly, then query the
-// parsed blob against a brute-force oracle. Run: ./build/bin/sai_test_index
+// Assert-based unit test for sai_index. Rows are fed through the UDI
+// callbacks without RocksDB tables, then queried against a brute-force oracle.
+// Run: ./build/bin/sai_test_index
 #include "sai_index.h"
 #include "sai_value_codec.h"
 #include <cassert>
@@ -52,17 +52,17 @@ int main() {
   assert(builder.Finish(&blob).ok());
 
   SAIIndexReader reader(blob, opts);
-  // 1. Section A: 50 blocks, psum cumulative-through-block.
+  // Section A: 50 blocks, psum cumulative through block.
   assert(reader.entry_count_psum.size() == N / PER_BLOCK);
   assert(reader.entry_count_psum[0] == PER_BLOCK);
   assert(reader.entry_count_psum.back() == N);
-  // 2. Locate: rowId -> (block, ordinal).
+  // Locate: rowId -> (block, ordinal).
   uint32_t b, o;
   reader.Locate(0, b, o);    assert(b == 0 && o == 0);
   reader.Locate(99, b, o);   assert(b == 0 && o == 99);
   reader.Locate(100, b, o);  assert(b == 1 && o == 0);
   reader.Locate(4999, b, o); assert(b == 49 && o == 99);
-  // 3. Categorical: exact counts + exact posting sets, absent term -> 0/nullptr.
+  // Categorical: counts and posting sets, absent term -> 0/nullptr.
   for (const char* t : vocab) {
     SAIFact f; f.is_cat = true; f.attr_idx = 0; f.cat_value = t;
     std::vector<uint32_t> want;
@@ -74,7 +74,7 @@ int main() {
     SAIFact f; f.is_cat = true; f.attr_idx = 0; f.cat_value = "zz";
     assert(reader.Estimate(f) == 0 && reader.OpenCursor(f) == nullptr);
   }
-  // 4. Continuous: fuzz ranges vs oracle; estimate is an upper bound.
+  // Continuous: fuzz ranges vs oracle. Estimate is an upper bound.
   for (int t = 0; t < 100; ++t) {
     SAIFact f; f.attr_idx = 1;
     f.lo = static_cast<double>(gen() % 10000) / 10.0;
@@ -89,7 +89,7 @@ int main() {
     assert(Drain(reader.OpenCursor(f).get()) == want);
     assert(reader.Estimate(f) >= want.size());
   }
-  {  // full-range estimate exact
+  {  // full-range estimate equals N
     SAIFact f; f.attr_idx = 1; f.lo = -inf; f.hi = inf;
     assert(reader.Estimate(f) == N);
   }

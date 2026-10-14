@@ -1,6 +1,5 @@
-// Corresponds to the embedded baseline's EmbeddedDB (src/bindings/embedded/embedded_db.cpp);
-// ported to namespace experiment::sai, installing SAIIndexFactory and wiring
-// up SAIIterator.
+// SAI baseline DB wrapper, same shape as the embedded baseline's EmbeddedDB.
+// Installs SAIIndexFactory and serves queries through SAIIterator.
 #include "sai_db.h"
 #include <algorithm>
 #include <iostream>
@@ -59,7 +58,6 @@ Status SAIDB::Put(const string& pk, const vector<Attr>& attrs,
 
 std::unique_ptr<SAIIterator> SAIDB::NewIterator(bit_lsm::BitLSMQuery& query) {
   if (!query.Validate(bit_lsm_options_).ok()) return nullptr;
-  // Sort conditions within each OR clause by attr_idx (same as embedded_db.cpp:83-89).
   for (auto& clause : query.clause_groups) {
     std::sort(clause.begin(), clause.end(),
               [](const bit_lsm::QueryCondition& a,

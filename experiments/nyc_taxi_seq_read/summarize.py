@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 """Flatten a sequential-read result directory into one tidy CSV.
 
-A single sweep drops one per-query log per (selectivity, k, method) cell --
-136 files for the r300_q50 set -- and each carries only its own columns, so
-the cell it belongs to lives in the filename. This concatenates every log into
-one table and promotes that filename into real columns, so the sweep can be
-read, grouped or joined without walking the directory.
-
-Only the seven columns honk_player has always written are kept; the
-instrumentation columns some builds append (rss, idx_read_mb, ...) are dropped
-so the header is the same whichever build produced the logs.
+Concatenates every per-query read log and adds the (selectivity, k, method)
+from each filename as columns. Only the seven columns honk_player always
+writes are kept.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/summarize.py <result_dir>
@@ -70,8 +64,8 @@ def main():
         print("No read logs found.")
         return
 
-    # The repeat count is not a summary column, so a directory mixing two of
-    # them would silently stack unrelated runs in the same cell.
+    # The repeat count is not a summary column. Mixed repeat counts would
+    # stack unrelated runs in one cell.
     if len(repeats) > 1:
         print(f"[warn] mixed repeat counts in one directory: "
               f"{', '.join('r' + r for r in sorted(repeats))}")

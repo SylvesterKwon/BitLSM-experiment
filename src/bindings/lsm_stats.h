@@ -1,8 +1,6 @@
 #pragma once
-// Reads one LsmStats sample off a live rocksdb::DB. Every binding that owns a
-// RocksDB instance implements SampleLsmStats() as one line handing its DB in
-// here, so the property names live in exactly one place and RocksDB headers
-// stay inside experiment_bindings.
+// Reads one LsmStats sample off a live rocksdb::DB. Every binding's
+// SampleLsmStats() calls this.
 #include <cstdlib>
 #include <map>
 #include <string>
@@ -19,16 +17,16 @@ inline uint64_t LsmIntProperty(rocksdb::DB* db, const std::string& name) {
   return v;
 }
 
-// rocksdb.num-files-at-level<N> has only a string handler (no handle_int in
-// InternalStats' property map), so GetIntProperty fails on it and leaves 0.
+// rocksdb.num-files-at-level<N> has only a string handler. GetIntProperty
+// fails on it.
 inline uint64_t LsmStringProperty(rocksdb::DB* db, const std::string& name) {
   std::string v;
   if (!db->GetProperty(name, &v)) return 0;
   return std::strtoull(v.c_str(), nullptr, 10);
 }
 
-// Map-property values arrive as strings: uint64 for the stall map, double
-// (in GB, or a count printed as "3.000000") for cfstats.
+// Map-property values are strings. uint64 for the stall map, double for
+// cfstats (GB, or a count printed as "3.000000").
 inline double LsmMapDouble(const std::map<std::string, std::string>& m,
                            const std::string& key) {
   auto it = m.find(key);
@@ -65,8 +63,8 @@ inline LsmStats SampleLsmStatsFrom(rocksdb::DB* db) {
     s.stall_delays = static_cast<uint64_t>(
         LsmMapDouble(stall, rocksdb::WriteStallStatsMapKeys::TotalDelays()));
   }
-  // cfstats attributes flush output to level 0, so L0.WriteGB/CompCount are
-  // the flush volume/count and Sum.* include them.
+  // cfstats counts flush output under level 0. L0.WriteGB/CompCount are the
+  // flush volume/count. Sum.* include them.
   std::map<std::string, std::string> cf;
   if (db->GetMapProperty(P::kCFStats, &cf)) {
     s.flush_bytes = LsmGbToBytes(cf, "compaction.L0.WriteGB");

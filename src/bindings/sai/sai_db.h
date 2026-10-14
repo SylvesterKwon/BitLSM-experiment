@@ -1,7 +1,6 @@
 #pragma once
-// Corresponds to the embedded baseline's EmbeddedDB (src/bindings/embedded/embedded_db.h);
-// ported to namespace experiment::sai, installs SAIIndexFactory instead of
-// EmbeddedIndexFactory, carries the SAI intersection_limit knob.
+// SAI baseline DB wrapper, same shape as the embedded baseline's EmbeddedDB.
+// Installs SAIIndexFactory and carries the intersection_limit knob.
 #include <rocksdb/db.h>
 #include <rocksdb/options.h>
 #include <rocksdb/table.h>
@@ -18,10 +17,7 @@ using Attr =
 
 namespace experiment::sai {
 
-// The real SAIIterator is defined in sai_iterator.h. Only a forward
-// declaration is needed here: SAIDB::NewIterator returns
-// std::unique_ptr<SAIIterator>, but sai_db.cpp includes sai_iterator.h so the
-// complete type is visible where NewIterator is defined and where unique_ptr's
+// Defined in sai_iterator.h. sai_db.cpp includes it where the unique_ptr
 // destructor is instantiated.
 class SAIIterator;
 
@@ -32,9 +28,7 @@ class SAIDB {
   std::vector<rocksdb::ColumnFamilyHandle*> cf_handles_;
   rocksdb::Options rocksdb_options_;
   bit_lsm::BitLSMOptions bit_lsm_options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{bit_lsm_options_};
+  bit_lsm::ValueLayout layout_{bit_lsm_options_};  // built once, see SAICodec
   int intersection_limit_;
 
  public:

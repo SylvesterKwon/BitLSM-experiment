@@ -1,19 +1,11 @@
-// Gate for the global-bins fork (src/bindings/global_bins). Run it before any
-// bitlsm-global measurement and after every BitLSM submodule bump.
-//
-// 1. Fork fidelity: for the same rows, the core bit_lsm::SABIBuilder, the fork
-//    with no policy, and the fork with a policy computed from those very rows
-//    must write byte-identical blobs. The first equality proves the copy is
-//    the core; the second proves the global path adds nothing but its input
-//    (a policy built from an SST's own rows is that SST's local binning, and
-//    the clamp is then a no-op).
-// 2. Global bins stay correct: SSTs cut from a larger dataset are built with
-//    the dataset-wide policy, opened with the core SABIReader, and queried.
-//    Every row that satisfies a query must be a candidate (no false
-//    negatives), the reader's per-SST skip must never drop a matching SST,
-//    and interior boundaries must be the policy's.
-// 3. The abort paths fire: a value outside the policy's range, a categorical
-//    value the policy never saw, and a policy built for another rho.
+// Gate for the global-bins fork in src/bindings/global_bins. Run before any
+// bitlsm-global measurement and after every BitLSM submodule bump. Checks:
+// 1. fidelity: core SABIBuilder, fork without policy, and fork with a policy
+//    from the same rows write byte-identical blobs.
+// 2. global correctness: SSTs built with a dataset-wide policy miss no
+//    matching row, skip no matching SST, and keep the policy's interior
+//    boundaries.
+// 3. abort paths.
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -60,7 +52,7 @@ void Check(bool ok, const std::string& what) {
 struct Row {
   std::string key;
   std::vector<Attr> attrs;
-  std::string value;  // v3-encoded; empty for a tombstone
+  std::string value;  // v3-encoded, empty for a tombstone
   bool tombstone = false;
 };
 
@@ -77,9 +69,8 @@ BitLSMOptions MakeOptions(std::vector<AttrSpec> specs, double rho) {
   return o;
 }
 
-// Taxi-like: a time attr that tracks row order (so contiguous slices are
-// PK-correlated), a heavy-hitter fare, a skewed location, a tiny-domain count,
-// and a two-value vendor.
+// Taxi-like: a time attr tracking row order, a heavy-hitter fare, a skewed
+// location, a tiny-domain count, a two-value vendor.
 Schema TaxiLike() {
   return {"taxi-like",
           MakeOptions({AttrSpec(IndexType::kRange, PhysicalType::kFloat, 8),
@@ -153,8 +144,7 @@ std::unique_ptr<bit_lsm::AttrExtractor> Extractor(const Schema& s) {
   return std::make_unique<bit_lsm::ValueLayoutExtractor>(s.opts);
 }
 
-// Rows in, blob out, the way a table builder drives a UDI builder: every key,
-// then an index entry per block.
+// Rows in, blob out. Every key, then an index entry per block.
 std::string BuildBlob(rocksdb::UserDefinedIndexBuilder& b,
                       const std::vector<const Row*>& rows) {
   constexpr uint32_t kRowsPerBlock = 20;
@@ -210,7 +200,7 @@ std::vector<const Row*> Ptrs(const std::vector<Row>& rows, size_t from,
   return out;
 }
 
-// ---- 1. fidelity ----
+// 1. Fidelity.
 
 void CheckFidelity(const Schema& s, const std::string& label,
                    const std::vector<const Row*>& rows) {
@@ -222,10 +212,10 @@ void CheckFidelity(const Schema& s, const std::string& label,
         s.name + "/" + label + ": fork with own-rows policy != core");
 }
 
-// ---- 2. global correctness ----
+// 2. Global correctness.
 
-// A random query shaped like the experiment's: 1-3 attributes, a range on
-// ordered attrs drawn from two data rows, equality on categorical ones.
+// A random query: 1-3 attributes, a range on kRange attrs drawn from two data
+// rows, equality on kEquality ones.
 BitLSMQuery RandomQuery(const Schema& s, const std::vector<Row>& data,
                         std::mt19937_64& rng) {
   std::uniform_int_distribution<size_t> pick(0, data.size() - 1);
@@ -282,7 +272,7 @@ void CheckGlobalCorrectness(const Schema& s, const std::vector<Row>& data,
     rocksdb::Slice gs(blob), ls(local);
     bit_lsm::SABIReader greader(gs), lreader(ls);
 
-    // Interior boundaries are the policy's; the ends are this SST's bounds.
+    // Interior boundaries are the policy's. The ends are this SST's bounds.
     for (uint32_t a = 0; a < s.opts.attr_num; ++a) {
       if (s.opts.attr_specs[a].index_type != IndexType::kRange) continue;
       Check(greader.bitmap_index.bitmap_nums[a] == policy->bitmap_nums[a],
@@ -317,7 +307,7 @@ void CheckGlobalCorrectness(const Schema& s, const std::vector<Row>& data,
       local_candidates += l.rows.cardinality();
     }
   }
-  // Otherwise the checks above could pass on local bins by accident.
+  // The checks above would also pass on local bins.
   Check(differing_blobs == ssts.size(),
         label + ": a dataset-wide policy left some SST's blob identical to its "
                 "local one");
@@ -326,7 +316,7 @@ void CheckGlobalCorrectness(const Schema& s, const std::vector<Row>& data,
             << " global=" << global_candidates << "\n";
 }
 
-// ---- 3. abort paths ----
+// 3. Abort paths.
 
 bool AbortsInChild(const std::function<void()>& fn) {
   std::cout.flush();
@@ -358,12 +348,12 @@ int main() {
     CheckFidelity(s, "all tombstones", Ptrs(tomb, 0, tomb.size()));
 
     std::cout << "[" << s.name << "] global bins\n";
-    // PK-correlated SSTs: contiguous slices of the time-ordered rows.
+    // PK-correlated SSTs, contiguous slices of the time-ordered rows.
     std::vector<std::vector<const Row*>> sorted_ssts;
     for (size_t f = 0; f < 10; ++f)
       sorted_ssts.push_back(Ptrs(rows, f * 5000, (f + 1) * 5000));
     CheckGlobalCorrectness(s, rows, sorted_ssts, s.name + "/correlated");
-    // Uncorrelated SSTs: the same rows shuffled.
+    // Uncorrelated SSTs, the same rows shuffled.
     std::vector<const Row*> shuffled = Ptrs(rows, 0, rows.size());
     std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937_64(9));
     std::vector<std::vector<const Row*>> random_ssts;
@@ -379,8 +369,7 @@ int main() {
   auto policy = std::make_shared<BinPolicy>(PolicyOf(s, Ptrs(rows, 0, 2000)));
   const bit_lsm::ValueLayout layout(s.opts);
 
-  // Each case is rows the policy covers with exactly one value broken, so an
-  // abort can only come from that value.
+  // Each case is rows the policy covers with one value broken.
   std::vector<Row> out_of_range(rows.begin(), rows.begin() + 10);
   out_of_range[3].attrs[0] = 1.0e10;
   bit_lsm::EncodeValue(layout, out_of_range[3].attrs, "payload",

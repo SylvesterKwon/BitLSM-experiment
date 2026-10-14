@@ -1,8 +1,6 @@
-// FORKED FROM third_party/BitLSM @ 168d595 src/include/sabi_builder.cpp.
-// Verbatim except: the constructor takes the policy, SetBinningPolicy()
-// branches to the global path, and the Global* / ExportLocalPolicy functions
-// at the bottom are new. Dump() and the test-only size capture are dropped;
-// neither touches the blob.
+// Fork of bit_lsm::SABIBuilder for BitLSM-Global. Verbatim except: the
+// constructor takes the policy, SetBinningPolicy() branches to the global
+// path, and the Global* / ExportLocalPolicy functions at the bottom are new.
 #include "global_sabi_builder.h"
 #include <sys/types.h>
 
@@ -21,9 +19,7 @@ using namespace roaring;
 using namespace bit_lsm;
 
 namespace experiment::global_bins {
-// ========================================================================
-// SABIBuilder Implementation
-// ========================================================================
+
 GlobalSABIBuilder::GlobalSABIBuilder(SABISchema schema,
                                      std::unique_ptr<AttrExtractor> extractor,
                                      std::shared_ptr<const BinPolicy> policy)
@@ -89,7 +85,7 @@ Slice GlobalSABIBuilder::AddIndexEntry(const Slice& last_key_in_current_block,
                                  const Slice* first_key_in_next_block,
                                  const BlockHandle& block_handle,
                                  string* separator_scratch) {
-  // Add table KVPairs prefix count / bh.offset / bh.size
+  // Index entry: data-entry prefix count | block offset | block size, u32 each.
   PutFixed32(&index_blob_, data_entries_cnt_);
   PutFixed32(&index_blob_, block_handle.offset);
   PutFixed32(&index_blob_, block_handle.size);
@@ -99,18 +95,13 @@ Slice GlobalSABIBuilder::AddIndexEntry(const Slice& last_key_in_current_block,
 
 void GlobalSABIBuilder::OnKeyAdded(const Slice& key, ValueType type,
                              const Slice& value) {
-  // 1. Handle tombstone
   bool is_value = true;
   if (type == ValueType::kTypeDeletion ||
       type == ValueType::kTypeSingleDeletion) {
     is_value = false;
   }
 
-  // 2. Buffer original attr data. Buffers are dense (data rows only): NULL
-  // and tombstone rows are recorded in their bitmaps and push nothing, so
-  // every downstream statistic can scan a buffer front to back with no
-  // exclusion logic. Row-id alignment is reconstructed once, in
-  // CalculateBitmapIndex.
+  // Buffer attr data. NULL and tombstone rows push nothing.
   if (is_value) {
     std::string_view buffer(value.data(), value.size());
     extractor_->ExtractAll(std::string_view(key.data(), key.size()), buffer,
@@ -129,7 +120,6 @@ void GlobalSABIBuilder::OnKeyAdded(const Slice& key, ValueType type,
     bitmap_index_.tombstone_bitmap.add(data_entries_cnt_);
   }
 
-  // 3. Calculate statistics
   ++data_entries_cnt_;
   total_data_entries_size_uncomp_ += value.size();
   total_data_entries_size_uncomp_ += key.size();
@@ -140,14 +130,12 @@ void GlobalSABIBuilder::SetBinningPolicy() {
     SetGlobalBinningPolicy();
     return;
   }
-  // 1. Set target total bitmap index number
-  // total_bitmaps_cnt = attr_num / fpr
-  // rho: expected bin selectivity per point query (0, 1]
-  // e.g. rho=0.1 means 10 bins per attr on avg.
+  // Bitmap budget = attr_num / rho. rho is the expected bin selectivity of a
+  // point query.
   uint32_t target_total_bitmaps_cnt =
       (uint32_t)(schema_.attr_num() / schema_.rho);
 
-  // 2. Set # of bitmaps for each attr
+  // Bins per attr. Greedy by diminishing returns, capped by cardinality.
   vector<uint32_t> cardinality(schema_.attr_num(), 0);
   for (uint32_t i = 0; i < schema_.attr_num(); ++i) {
     if (schema_.index_types[i] == IndexType::kEquality) {
@@ -160,16 +148,14 @@ void GlobalSABIBuilder::SetBinningPolicy() {
     }
   }
 
-  // Weight (importance) vector of attrs.
-  // TODO: aggregate read queries to compute weights (currently assumes uniform
-  // weights).
+  // TODO: derive attribute weights from the read workload (uniform for now).
   vector<double> query_weight_vector(attr_buf_.size(), 1.0);
   int32_t remaining_budget = target_total_bitmaps_cnt;
   priority_queue<pair<double, uint32_t>> pq;  // {diminishing returns, attr idx}
   uint32_t total_bitmaps_num = 0;
 
   for (uint32_t i = 0; i < bitmap_index_.bitmap_nums.size(); ++i) {
-    // Allocate at least 1 bin (prevent divide by zero)
+    // At least 1 bin per attr, else the delta below divides by zero.
     bitmap_index_.bitmap_nums[i] = 1;
     remaining_budget--;
     total_bitmaps_num++;
@@ -193,13 +179,10 @@ void GlobalSABIBuilder::SetBinningPolicy() {
   }
   bitmap_index_.bitmaps.resize(total_bitmaps_num);
 
-  // 3. Set binning boundaries for each attr
   for (uint32_t i = 0; i < schema_.attr_num(); ++i) {
     if (schema_.index_types[i] == IndexType::kEquality) {
-      // 3-A. Unordered property Binning
       SetEqualityBinningPolicy(i);
     } else if (schema_.index_types[i] == IndexType::kRange) {
-      // 3-B. Ordered property Binning
       SetRangeBinningPolicy(i);
     } else {
       assert(false);
@@ -212,7 +195,7 @@ void GlobalSABIBuilder::SetEqualityBinningPolicy(uint32_t i) {
   priority_queue<pair<uint32_t, uint32_t>, vector<pair<uint32_t, uint32_t>>,
                  greater<pair<uint32_t, uint32_t>>>
       min_bin_pq;
-  // Distinct value ids sorted by occurrence count (descending)
+  // Distinct value ids by descending occurrence count.
   vector<uint32_t> sorted_ids(cat.value_by_id.size());
   for (uint32_t id = 0; id < sorted_ids.size(); ++id) sorted_ids[id] = id;
   std::sort(sorted_ids.begin(), sorted_ids.end(),
@@ -233,7 +216,6 @@ void GlobalSABIBuilder::SetEqualityBinningPolicy(uint32_t i) {
   }
   sort(binning.begin(), binning.end());
   bitmap_index_.binning_policy[i] = std::move(binning);
-  // Directory field: the interning table is exactly the distinct set.
   distinct_cnts_[i] = cat.value_by_id.size();
 }
 
@@ -251,8 +233,7 @@ void GlobalSABIBuilder::RangeAttrBuf::Sort() {
   sorted.resize(n);
   run_start.clear();
   if (uniform_len == static_cast<int32_t>(kOkeyBytes)) {
-    // Every value is an okey: sort (okey, row) records contiguously -- the
-    // cost of the plain integer sort -- and cut runs on the way out.
+    // All values are okeys. Sort (okey, row) records as integers.
     struct Rec {
       uint64_t key;
       uint32_t row;
@@ -277,22 +258,9 @@ void GlobalSABIBuilder::RangeAttrBuf::Sort() {
   if (n > 0) run_start.push_back(n);
 }
 
-// Bin thresholds for one kRange attribute: cut the sorted values into
-// `bitmap_nums[i]` runs of as near equal row mass as the values allow.
-//
-// Equal mass is what minimises expected candidate waste. A range query reads a
-// contiguous run of bins, and only the two end bins can contribute rows the
-// predicate rejects -- everything between them is fully inside the range. If
-// query endpoints follow the data, the endpoint lands in bin j with probability
-// proportional to its mass and wastes about half of it, so expected waste goes
-// as sum(mass^2), minimised when the masses are level.
-//
-// The cut points are values that occur, never interpolated positions between
-// them. A threshold beside a value would put a strict `< value` comparand
-// inside the bin holding every row with that value instead of on its edge, so
-// the bin could not be skipped; a repeated threshold would spend budget on a
-// bin that can never hold anything. Cutting on run starts makes both
-// impossible by construction, in one linear pass over the sorted buffer.
+// Bin thresholds for one kRange attribute. Cuts the sorted values into
+// `bitmap_nums[i]` bins of near-equal row mass. Every cut is a value that
+// occurs, taken at a run start.
 void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
   const uint32_t bins = bitmap_index_.bitmap_nums[i];
   RangeAttrBuf& buf = get<RangeAttrBuf>(attr_buf_[i]);
@@ -312,8 +280,7 @@ void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
   uint64_t remaining_mass = sorted.size();
   uint32_t remaining_bins = bins;
   uint64_t cur = 0;  // mass accumulated into the bin being built
-  // Every threshold is the value of some run; remembering which run lets the
-  // bin assignment below compare run indices instead of bytes.
+  // Run index of each threshold.
   vector<uint32_t> boundary_run;
   boundaries.push_back(v[sorted.front()]);
   boundary_run.push_back(0);
@@ -321,14 +288,12 @@ void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
   for (size_t r = 0; r < run_cnt; ++r) {
     const uint64_t run = runs[r + 1] - runs[r];
 
-    // The target is re-derived from what is left, so closing a bin light or
-    // heavy is absorbed by the bins after it instead of accumulating.
+    // Target re-derived from the remaining mass so errors do not accumulate.
     if (cur > 0 && remaining_bins > 1) {
       const double target =
           static_cast<double>(remaining_mass) / remaining_bins;
-      // Close ahead of a value heavy enough to fill a bin by itself, so it
-      // does not drag its lighter neighbour along; otherwise close on
-      // whichever side of the target leaves this bin nearer to it.
+      // Close before a run heavy enough to fill a bin by itself. Otherwise
+      // close on whichever side of the target leaves this bin nearer to it.
       const bool own_bin = static_cast<double>(run) >= target;
       const bool nearer_before =
           std::abs(static_cast<double>(cur) - target) <=
@@ -344,23 +309,15 @@ void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
     cur += run;
   }
 
-  // The sweep closes at most bins-1 times, so at least one threshold is
-  // always left over. Repeat the maximum: rows past the last threshold land
-  // in the final bin (below) and SelectBins resolves a lookup there the same
-  // way, so spare bins sit empty between them rather than swallowing the
-  // maximum, and the ends stay pinned to the exact data bounds for min/max
-  // pruning.
+  // Fill the remaining thresholds with the data max. Spare bins stay empty.
   const string max_value(v[sorted.back()]);
   while (boundaries.size() < static_cast<size_t>(bins) + 1) {
     boundaries.push_back(max_value);
     boundary_run.push_back(static_cast<uint32_t>(run_cnt - 1));
   }
 
-  // Bin of each row = (number of boundaries <= value) - 1, clamped -- the
-  // same rule SelectBins applies through BytesList::UpperBound. Runs ascend
-  // and each threshold is a run's value, so "threshold <= value" is
-  // "threshold's run <= this run": one forward cursor over run indices
-  // settles every row in O(n) without touching a byte.
+  // Bin of a row = (boundaries <= value) - 1, clamped. Computed via run
+  // indices in one pass.
   buf.bin_of_row.resize(sorted.size());
   uint32_t passed = 0;  // thresholds at or below the current run
   for (uint32_t r = 0; r < run_cnt; ++r) {
@@ -377,18 +334,14 @@ void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
 void GlobalSABIBuilder::CalculateBitmapIndex() {
   uint32_t bin_idx_offset = 0;
   for (uint32_t i = 0; i < schema_.attr_num(); ++i) {
-    // The attr buffer is dense (data rows only), so this is the one place
-    // that re-aligns buffer entries with row ids: rows in NULL/tombstone
-    // bitmaps pushed nothing, and skipping exactly those ids while walking
-    // j keeps the dense cursor k in lockstep with the row id.
+    // Skip NULL/tombstone row ids while walking j. The dense cursor k follows.
     roaring::Roaring excluded =
         attr_null_rows_[i] | bitmap_index_.tombstone_bitmap;
     vector<uint32_t> skip_ids(excluded.cardinality());
     excluded.toUint32Array(skip_ids.data());
     size_t s = 0, k = 0;
 
-    // Row ids are monotonic per bin, so a bulk context per bin lets
-    // CRoaring skip the container lookup on nearly every add.
+    // Row ids ascend per bin. A bulk context per bin skips container lookups.
     vector<roaring::BulkContext> bin_ctxs(bitmap_index_.bitmap_nums[i]);
     if (schema_.index_types[i] == IndexType::kEquality) {
       const EqualityAttrBuf& cat = get<EqualityAttrBuf>(attr_buf_[i]);
@@ -423,16 +376,11 @@ void GlobalSABIBuilder::CalculateBitmapIndex() {
 }
 
 Status GlobalSABIBuilder::Finish(Slice* index_contents) {
-  // 1. Determine Binning Policy
   SetBinningPolicy();
-
-  // 2. Calculate bitmap index by buffered attr data & binning policy
   CalculateBitmapIndex();
 
-  // 3. Make final index blob (v8 layout; see sabi.h)
-  // 3-1. Add frozen bitmaps, tombstone bitmap last. Pad every start to a
-  // 32-byte boundary (resize() zero-fills the gaps) and record exact sizes
-  // and cardinalities for the directory.
+  // Index blob, v8 layout, see sabi.h.
+  // Bitmaps: frozen, tombstone last, each start padded to a 32-byte boundary.
   bitmap_index_.bitmaps.push_back(bitmap_index_.tombstone_bitmap);
   const auto align32 = [](uint32_t off) { return (off + 31u) & ~31u; };
   vector<uint32_t> bitmap_offsets;
@@ -452,8 +400,8 @@ Status GlobalSABIBuilder::Finish(Slice* index_contents) {
     r.writeFrozen(index_blob_.data() + bitmap_offsets[i]);
   }
 
-  // 3-2. Add binning policies. kRange bodies are a BytesList of bin_count+1
-  // boundaries; kEquality bodies carry their entry count.
+  // Binning policies: kRange is a BytesList of bins + 1 boundaries,
+  // kEquality is an entry count then (length-prefixed value, bin) pairs.
   vector<uint32_t> policy_offsets;
   policy_offsets.push_back(index_blob_.size());
   for (uint32_t i = 0; i < schema_.attr_num(); ++i) {
@@ -476,9 +424,8 @@ Status GlobalSABIBuilder::Finish(Slice* index_contents) {
     policy_offsets.push_back(index_blob_.size());
   }
 
-  // 3-3. Add directory: everything a reader must know before touching the
-  // body, parsed forward from attr_num. Persisted index_types make the blob
-  // self-describing, so opening an SST needs no schema binding.
+  // Directory: attr_num | index_types | bitmap_nums | index entries |
+  // distinct counts | bin cardinalities | bitmap sizes | policy/bitmap offsets.
   uint32_t directory_off = index_blob_.size();
   PutFixed32(&index_blob_, schema_.attr_num());
   for (IndexType index_type : schema_.index_types)
@@ -486,31 +433,25 @@ Status GlobalSABIBuilder::Finish(Slice* index_contents) {
   for (uint32_t bin_num : bitmap_index_.bitmap_nums)
     PutFixed32(&index_blob_, bin_num);
   PutFixed32(&index_blob_, index_entries_cnt_);
-  // Per-attr exact distinct counts.
   for (uint64_t d : distinct_cnts_) PutFixed64(&index_blob_, d);
-  // Per-bin cardinalities (tombstone last) and exact frozen sizes (the
-  // padded offsets below do not encode sizes by difference).
+  // Frozen sizes. The padded offsets do not give sizes by difference.
   for (uint32_t c : bin_cardinalities) PutFixed32(&index_blob_, c);
   for (uint32_t sz : bitmap_sizes) PutFixed32(&index_blob_, sz);
   for (uint32_t& oi : policy_offsets) PutFixed32(&index_blob_, oi);
   for (uint32_t& oi : bitmap_offsets) PutFixed32(&index_blob_, oi);
 
-  // 3-4. Add fixed footer (validated by SABIFactory::NewReader)
+  // Footer: directory offset | format version | magic.
   PutFixed32(&index_blob_, directory_off);
   PutFixed32(&index_blob_, kBitLSMFormatVersion);
   PutFixed32(&index_blob_, kSABIFooterMagic);
 
   *index_contents = Slice(index_blob_);
-  // Dump(); // for test only.
   return Status::OK();
 }
 
-// ========================================================================
-// Global bins (not in the core)
-// ========================================================================
+// Global-bins additions.
 
-// An oracle policy was computed over every row this builder can ever see, so
-// reaching one of these is a policy/data mismatch, never a value to absorb.
+// A value the oracle policy does not cover is a policy/data mismatch.
 [[noreturn]] static void AbortBuild(const string& why) {
   fprintf(stderr, "[GlobalSABIBuilder] %s; the bin policy does not cover this "
                   "data -- aborting the build\n",
@@ -519,8 +460,6 @@ Status GlobalSABIBuilder::Finish(Slice* index_contents) {
 }
 
 void GlobalSABIBuilder::SetGlobalBinningPolicy() {
-  // Bin counts are the policy's: the same greedy over attr_num / rho, run
-  // once over the whole workload instead of per SST.
   uint32_t total_bitmaps_num = 0;
   for (uint32_t i = 0; i < schema_.attr_num(); ++i) {
     bitmap_index_.bitmap_nums[i] = policy_->bitmap_nums[i];
@@ -539,9 +478,8 @@ void GlobalSABIBuilder::SetGlobalBinningPolicy() {
   }
 }
 
-// Each value keeps the bin the policy gave it. Only values present here are
-// written, as the core does, so a lookup for an absent value still proves the
-// SST cannot match.
+// Each value keeps the policy's bin. Only values present in this SST are
+// listed, so the reader's absent-value skip still applies.
 void GlobalSABIBuilder::SetGlobalEqualityBinningPolicy(uint32_t i) {
   EqualityAttrBuf& cat = get<EqualityAttrBuf>(attr_buf_[i]);
   const auto& entries = get<vector<pair<string, uint32_t>>>(
@@ -567,12 +505,8 @@ void GlobalSABIBuilder::SetGlobalEqualityBinningPolicy(uint32_t i) {
   distinct_cnts_[i] = cat.value_by_id.size();
 }
 
-// Interior boundaries are the global ones; the two ends are pulled in to this
-// SST's own min and max. Clamping keeps the list sorted, and a value in
-// [min, max] passes the same number of clamped boundaries as global ones
-// (except a row equal to max, which moves to the last bin), so rows bin as
-// under the global policy while the reader's min/max skip still sees this SST's
-// real bounds.
+// Global boundaries clamped to this SST's [min, max], so the reader's min/max
+// skip sees this SST's bounds. A row equal to max moves to the last bin.
 void GlobalSABIBuilder::SetGlobalRangeBinningPolicy(uint32_t i) {
   const uint32_t bins = bitmap_index_.bitmap_nums[i];
   RangeAttrBuf& buf = get<RangeAttrBuf>(attr_buf_[i]);
@@ -599,8 +533,7 @@ void GlobalSABIBuilder::SetGlobalRangeBinningPolicy(uint32_t i) {
     boundaries.push_back(g < mn ? mn : (g > mx ? mx : g));
   }
 
-  // Bin of each row = (number of boundaries <= value) - 1, clamped -- the
-  // same rule SelectBins applies through BytesList::UpperBound.
+  // Bin = (boundaries <= value) - 1, clamped.
   buf.bin_of_row.resize(sorted.size());
   const size_t run_cnt = runs.size() - 1;
   for (size_t r = 0; r < run_cnt; ++r) {

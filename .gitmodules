@@ -1,8 +1,8 @@
 [submodule "third_party/BitLSM"]
 	path = third_party/BitLSM
 	url = https://github.com/SylvesterKwon/BitLSM.git
-[submodule "third_party/BitLSM-mysql-5.6"]
-	path = third_party/BitLSM-mysql-5.6
+[submodule "third_party/BitLSM-mysql"]
+	path = third_party/BitLSM-mysql
 	url = https://github.com/SylvesterKwon/BitLSM-mysql.git
 [submodule "third_party/ssb-dbgen"]
 	path = third_party/ssb-dbgen

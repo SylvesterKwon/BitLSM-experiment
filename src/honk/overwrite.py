@@ -1,17 +1,11 @@
 """Uniform-overwrite update sequence for the query-under-ingestion experiment.
 
-Streams an existing write trace (`w\\t<pk>\\t<json>` lines) once and emits N
-update lines `u\\t<target pk>\\t<json of another row>`. The target key is drawn
-uniformly from every key in the trace and the new values are one whole row
-drawn uniformly from the same trace (its own key discarded); both draws are
-with replacement. Rows are copied whole so within-row correlations survive --
-attributes are never shuffled individually. The sequence is seeded, so every
-method replays the identical updates.
-
-`mode: "insert"` is the appendix variant: the same sampled rows written under
-fresh UUIDs as `w` lines. The main experiment does not run it.
-
-No parquet is loaded; the only input is the trace `nyc_taxi_seq_write` used.
+Streams a write trace (`w\\t<pk>\\t<json>` lines) once and emits N lines
+`u\\t<target pk>\\t<json of another row>`. Target key and payload row are each
+drawn uniformly, with replacement, from the trace's `w` lines. The payload
+row is copied unchanged. Seeded: every method replays the same updates.
+`mode: "insert"` writes the same sampled rows as `w` lines under fresh UUIDs.
+The trace is the only input.
 """
 
 import hashlib
@@ -30,7 +24,7 @@ _WRITE_PREFIX = b"w\t"
 
 
 def count_write_lines(path: str) -> int:
-    """Number of `w` lines in the trace; other ops (r/u/p) are not sampled."""
+    """Number of `w` lines in the trace. Other ops (r/u/p) are not sampled."""
     n = 0
     with open(path, "rb") as f:
         for line in f:
@@ -90,7 +84,7 @@ def generate_lines(source_path: str, num_updates: int, seed: int,
         for t, p in zip(targets, payloads):
             yield f"u\t{pks[int(t)]}\t{jsons[int(p)]}\n"
     else:
-        # uuid4 from the same generator so the key stream is seeded too.
+        # uuid4 bytes from the seeded generator.
         for p in payloads:
             pk = uuid.UUID(bytes=rng.bytes(16), version=4)
             yield f"w\t{pk}\t{jsons[int(p)]}\n"

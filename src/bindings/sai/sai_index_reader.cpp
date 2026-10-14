@@ -12,11 +12,9 @@ SAIIndexReader::SAIIndexReader(Slice& index_block,
                                const bit_lsm::BitLSMOptions& options,
                                bool metadata_only)
     : options_(options), metadata_only_(metadata_only) {
-  // Both modes parse the same directory into owned vectors. Resident mode
-  // additionally copies the whole blob and keeps base_ into that copy;
-  // metadata mode parses straight out of index_block and retains no pointer
-  // into it -- the block is freed after construction (RetainsIndexContents()
-  // == false), so keeping any would be a use-after-free.
+  // Both modes parse the directory into owned vectors. Resident mode also
+  // copies the blob. Metadata mode keeps no pointer into index_block, which is
+  // freed after construction.
   const char* base;
   if (metadata_only_) {
     base = index_block.data();
@@ -46,7 +44,7 @@ SAIIndexReader::SAIIndexReader(Slice& index_block,
 
 uint64_t SAIIndexReader::Estimate(const SAIFact& f) const {
   if (metadata_only_) {
-    assert(table_ != nullptr);  // SetTable ran before any query (pinned path)
+    assert(table_ != nullptr);  // SetTable runs before any query
     FileBlobSource src(table_);
     const uint64_t est = OnDemandEstimate(src, region_off_, f);
     FailIfError(src);
@@ -66,12 +64,10 @@ std::unique_ptr<RowCursor> SAIIndexReader::OpenCursor(const SAIFact& f) const {
     assert(table_ != nullptr);
     auto src = std::make_unique<FileBlobSource>(table_);
     auto inner = OnDemandOpenCursor(src.get(), region_off_, f);
-    // A read failure is fatal (FailIfError); a clean nullptr means the term
-    // is absent or the range overlaps nothing -- same contract as resident.
+    // nullptr with ok() means absent term or empty overlap.
     FailIfError(*src);
     if (!inner) return nullptr;
-    // The categorical cursor keeps reading posting blocks through the source
-    // as it advances, so the source rides along inside the returned cursor.
+    // The cursor owns the source it keeps reading through.
     return std::make_unique<OwningCursorOnDemand>(std::move(src),
                                                   std::move(inner));
   }

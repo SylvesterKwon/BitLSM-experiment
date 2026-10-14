@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-Sequential write experiment.
-
-Measures ingest time and DB size for each method × parameter combination.
+Sequential write experiment, ingest time and DB size per method × parameter
+combination.
 
 Usage:
     python3 experiments/seq_write/run.py exp_set/<params>.json [options]
@@ -23,7 +22,6 @@ import json
 import os
 import sys
 
-# Add src/ to path so we can import run_common
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 from run_common import (
@@ -68,22 +66,15 @@ def _schema_stem(schema_path: str) -> str:
 
 
 def attr_count(schema_path: str) -> int:
-    """Number of indexed attributes in a schema, read from the file itself.
-
-    The sweep's x axis. Counted rather than parsed out of the filename so a
-    schema that does not follow the default_aN_cC naming still lands right.
-    """
+    """Number of indexed attributes in the schema file."""
     with open(schema_path) as f:
         return len(json.load(f)["attrs"])
 
 
 def parse_checkpoints(output: str) -> list[tuple[int, int]]:
-    """Parse checkpoint lines from benchmark binary stdout.
-
-    Looks for lines like: 'putted: 1000000 kvps, elapsed: 1234ms'
-    and final line: 'created 100000000 kvps. (total:12345ms elapsed)'
-
-    Returns list of (time_elapsed_ms, records_written).
+    """Parse checkpoint lines ('putted: N kvps, elapsed: Tms') and the final
+    'created N kvps. (total:Tms elapsed)' line from the benchmark stdout.
+    Returns [(time_elapsed_ms, records_written), ...].
     """
     checkpoints = []
     for line in output.splitlines():
@@ -97,7 +88,6 @@ def parse_checkpoints(output: str) -> list[tuple[int, int]]:
             start = line.index("total:") + len("total:")
             end = line.index("ms elapsed")
             total_ms = int(line[start:end])
-            # Extract n from "created N kvps."
             parts = line.split()
             n = int(parts[parts.index("created") + 1])
             checkpoints.append((total_ms, n))
@@ -105,12 +95,8 @@ def parse_checkpoints(output: str) -> list[tuple[int, int]]:
 
 
 def parse_drain_ms(output: str):
-    """Parse 'DRAIN_MS:<ms>', the post-ingest wait for flush and the compactions
-    the ingest itself scheduled (no forced compaction).
-
-    time_elapsed_ms covers the Put loop only; methods that build their index in
-    flush/compaction pay much of that cost here, so it is recorded alongside.
-    Returns None when the binary printed no such line.
+    """Parse 'DRAIN_MS:<ms>', the post-ingest wait for flush and already
+    scheduled compactions. Returns None when the line is absent.
     """
     for line in output.splitlines():
         if line.startswith("DRAIN_MS:"):
@@ -119,7 +105,7 @@ def parse_drain_ms(output: str):
 
 
 def method_label(name: str, combo: dict) -> str:
-    """Build method label, appending rho for bitlsm (e.g. 'bitlsm_rho0.01')."""
+    """Method label for the CSV, with rho appended when present (e.g. 'bitlsm_rho0.01')."""
     if "rho" in combo:
         return f"{name}_rho{fmt(combo['rho'])}"
     return name
@@ -161,9 +147,9 @@ def run(config_path: str, dry_run: bool, method_filter: list, cooldown: int,
     methods      = config["methods"]
     schema_dir   = config.get("schema_dir", "src/benchmark/schema")
 
-    # This experiment always runs sequential writes — no exp_type in params.json.
+    # Always write_seq. params.json carries no exp_type.
 
-    # Resolve schema filenames to full paths (relative to project root)
+    # Schema names in params.json resolve against <project root>/<schema_dir>.
     project_root = os.path.join(EXP_DIR, "..", "..")
     if "schema" in common:
         schemas = common["schema"] if isinstance(common["schema"], list) else [common["schema"]]
@@ -172,7 +158,6 @@ def run(config_path: str, dry_run: bool, method_filter: list, cooldown: int,
             for s in schemas
         ]
 
-    # Per-method progress CSV goes alongside the benchmark's own CSV
     output_dir = make_result_dir(exp_label)
     master_csv = os.path.join(output_dir, f"{exp_label}.csv")
 
@@ -249,10 +234,9 @@ def run(config_path: str, dry_run: bool, method_filter: list, cooldown: int,
                         clean_db(db_path)
                     print()
 
-                    # Pin every row to its attribute count so the CSV survives a
-                    # resumed or method-filtered sweep; without it the a value
-                    # is only recoverable from row order, which those break.
-                    attrs = (attr_count(combo["schema"])
+                    # attr_count fixes each row's x position for resumed or
+                    # method-filtered sweeps.
+                    attrs =(attr_count(combo["schema"])
                              if "schema" in combo else "")
 
                     for elapsed_ms, records in checkpoints[:-1]:

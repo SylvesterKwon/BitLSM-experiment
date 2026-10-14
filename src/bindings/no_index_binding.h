@@ -1,4 +1,6 @@
 #pragma once
+// No Index baseline, a RocksDB record CF. Every query is a full scan with the
+// predicate checked per row.
 #include "binding.h"
 #include <memory>
 #include <optional>
@@ -14,9 +16,7 @@ class NoIndexBinding : public Binding {
   rocksdb::DB* db_ = nullptr;
   std::vector<rocksdb::ColumnFamilyHandle*> cf_handles_;
   BitLSMOptions options_;
-  // Built once in Open(). The row-level value API takes a cached layout
-  // because building one costs four vector allocations -- per record in Put(),
-  // per row in a scan's predicate check.
+  // Built once in Open(). A ValueLayout costs four vector allocations.
   std::optional<bit_lsm::ValueLayout> layout_;
   rocksdb::WriteOptions wo_;
   std::shared_ptr<rocksdb::Statistics> stats_;

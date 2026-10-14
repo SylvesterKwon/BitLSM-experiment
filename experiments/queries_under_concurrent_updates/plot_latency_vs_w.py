@@ -1,25 +1,14 @@
 #!/usr/bin/env python3
 """Mean query latency against the update rate, one panel per query set.
 
-The paper figure for this experiment: x = the swept update rates (categorical,
-so the measurement points are evenly spaced), y = the arithmetic mean of the
-per-query latencies over the 30 min run, one line per method, one panel per
-predicate count. The mean, not the median the query-performance section uses:
-the update stream lengthens the tail, and the mean is what the closed-loop
-worker's throughput inverts to.
-
-Unlike the other figures here the panels do NOT share a y axis: each panel is a
-different query set, so there is nothing to compare across them, and a shared
-axis would only squeeze the slower methods of the wider-spread panel. The axes
-are linear, in milliseconds and start at zero, which keeps "how much do
-concurrent updates cost a query" readable; ratios between methods are reported in the
-text. A panel whose arms leave a gap wider than BREAK_RATIO (c = 2: Lazy
-Bitmaps at 300-700 ms over the rest at 30-80 ms) is drawn on a broken y axis,
-so the arms below keep their resolution. A run whose writer could not sustain
-its update rate (`overloaded` in the summary) is drawn as a hollow marker.
-
-Reads the runs through summarize.collect(), so the figure and runs.csv are one
-computation.
+x = the swept update rates, categorical so the points are evenly spaced.
+y = the arithmetic mean of the per-query latencies over the run, one line per
+method, one panel per predicate count. The mean is what the closed-loop
+worker's throughput inverts to. Panels do not share a y axis. Axes are
+linear, in ms, from zero. A panel whose arms leave a gap wider than
+BREAK_RATIO is drawn on a broken y axis. A run marked `overloaded` in the
+summary is drawn as a hollow marker. Runs are read through
+summarize.collect().
 
 Usage:
     python3 experiments/queries_under_concurrent_updates/plot_latency_vs_w.py <result_dir> [<result_dir> ...]
@@ -50,48 +39,43 @@ plt.rcParams.update({
     "xtick.minor.width": 0.3, "ytick.minor.width": 0.3,
 })
 
-# Baselines first, ours last. Where a sweep has only one Embedded Postings arm
-# (c = 2, where top-2 of two predicates keeps both and the two strategies are
-# the same plan) it is the shipped top-2 default and draws as that series.
+# Baselines first, BitLSM last. A sweep with one Embedded Postings arm runs
+# the top-2 default. At c = 2 top-2 keeps both predicates.
 SERIES = [("lazy-bitmaps_rho0.001", "Lazy Bitmaps", "#C0409A", "-"),
           ("embedded-postings_il2", "Embedded Postings (Top-2 Intersection)", "#2F6FD0", "-"),
           ("embedded-postings_il0", "Embedded Postings (Intersection)", "#2F6FD0", "--"),
           ("bitlsm_rho0.001", "BitLSM", "#E04040", "-")]
 
-# Row geometry: pin the panel box and give the figure the box plus the
-# furniture it carries (legend and titles above, tick labels and the shared x
-# label below), as in memory_pressure/plot.py.
+# Fixed panel geometry. Figure height = box + legend and titles above + tick
+# labels and x label below.
 FIG_W = 3.333          # one paper column
 LEFT, RIGHT, WSPACE = 0.17, 0.965, 0.26
 TICKS_H, XLABEL_H = 0.14, 0.17
 TITLES_H = 0.13
-# Two legend columns; the band grows with the row count so the panel box
-# below it stays put.
+# The legend band grows with its row count.
 LEGEND_NCOL = 2
 LEGEND_ROW_H, LEGEND_PAD = 0.105, 0.17
-# Legend order, column-major: the two Embedded Postings arms share the first
-# column so both full names fit one paper column (a space exception to the
-# family order); Lazy Bitmaps and ours take the second, ours last.
+# Column-major legend order. The two Embedded Postings arms share the first
+# column. BitLSM last.
 LEGEND_ORDER = ("embedded-postings_il2", "embedded-postings_il0",
                 "lazy-bitmaps_rho0.001", "bitlsm_rho0.001")
-LEGEND_HANDLE_LEN = 2.2  # just long enough for the dashed arm to read as dashed
-# A panel whose arms leave a gap wider than this ratio between the slowest
-# arm below and the fastest arm above is drawn on a broken y axis, so the
-# arms below keep their resolution. The break is marked on both axes.
+LEGEND_HANDLE_LEN = 2.2  # long enough to show the dash pattern
+# A panel whose arms leave a gap wider than this ratio, slowest arm below to
+# fastest arm above, is drawn on a broken y axis.
 BREAK_RATIO = 3.0
 BREAK_HEIGHTS = (1.0, 1.2)  # upper : lower share of the panel box
 BREAK_GAP = 0.10            # vertical gap between the two halves
 
 
 def panel_title(result_dir):
-    """`c = N` from the query set the sweep replayed, else the directory's
-    own name (summarize.query_set does the reading)."""
+    """`c = N` from the query set the sweep replayed, else the directory
+    name. Reads via summarize.query_set."""
     c = summarize.query_set(result_dir)
     return f"c = {c}" if isinstance(c, int) else str(c)
 
 
 def rate_label(rate):
-    """Written out, in thousands once the numbers get long."""
+    """Rate as a tick label, in k from 1000 up."""
     if rate == 0:
         return "0"
     return f"{rate // 1000}k" if rate >= 1000 else str(rate)
@@ -129,8 +113,8 @@ def make_figure(result_dirs, titles=None):
 
 
 def _arms(runs):
-    """[(points, colour, style, label)] for every SERIES arm the sweep holds;
-    a point is (rate index, mean latency in ms, overloaded)."""
+    """[(points, colour, style, label)] for every SERIES arm the sweep holds.
+    A point is (rate index, mean latency in ms, overloaded)."""
     rates = sorted({w for (_, w) in runs})
     arms = []
     for key, label, colour, style in SERIES:
@@ -144,8 +128,8 @@ def _arms(runs):
 
 
 def _draw_panel(fig, slot, title, runs):
-    """One panel in its grid slot: a single axes, or an upper and a lower half
-    when the arms leave a gap (see _gap)."""
+    """One panel in its grid slot. A single axes, or an upper and a lower half
+    when _gap finds a gap."""
     rates, arms = _arms(runs)
     top = max(y for pts, *_ in arms for _, y, _ in pts) * 1.08
     gap = _gap(arms)
@@ -165,15 +149,14 @@ def _draw_panel(fig, slot, title, runs):
         for pts, colour, style, label in arms:
             ax.plot([i for i, _, _ in pts], [y for _, y, _ in pts], marker="o",
                     markersize=2, linewidth=0.9, color=colour, linestyle=style, label=label)
-            # A run whose writer could not sustain W is drawn hollow: its x is
-            # the target rate, not the rate the method actually saw.
+            # An overloaded run is drawn hollow. Its x is the target rate.
             over = [(i, y) for i, y, o in pts if o]
             if over:
                 ax.plot([i for i, _ in over], [y for _, y in over], linestyle="none",
                         marker="o", markersize=2.6, markerfacecolor="white",
                         markeredgecolor=colour, markeredgewidth=0.7)
         ax.set_xticks(list(range(len(rates))))
-        # Every rate gets a tick; labelling every other one keeps them apart.
+        # Every rate gets a tick. Every other one is labelled.
         ax.set_xticklabels([rate_label(w) if i % 2 == 0 else "" for i, w in enumerate(rates)])
         ax.set_xlim(-0.35, len(rates) - 0.65)
         ax.yaxis.set_major_locator(mt.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
@@ -186,8 +169,8 @@ def _draw_panel(fig, slot, title, runs):
 def _gap(arms):
     """(lower_max, upper_min) of the widest gap between the arms' latency
     ranges when it exceeds BREAK_RATIO, else None. Arms are ordered by their
-    lowest latency; a gap is measured from the slowest point below it to the
-    fastest point above it."""
+    lowest latency. A gap runs from the slowest point below it to the fastest
+    point above it."""
     ranges = sorted((min(y for _, y, _ in pts), max(y for _, y, _ in pts)) for pts, *_ in arms)
     best = None
     lower_max = ranges[0][1]
@@ -212,7 +195,7 @@ def _mark_break(upper, lower):
 
 
 def _legend(fig):
-    """One legend for the figure, drawn once, in LEGEND_ORDER."""
+    """One figure legend, in LEGEND_ORDER."""
     handles, labels = [], []
     for ax in fig.axes:
         for h, l in zip(*ax.get_legend_handles_labels()):

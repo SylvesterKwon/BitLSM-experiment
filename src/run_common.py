@@ -1,8 +1,6 @@
 """
-Shared utilities for experiment runners (run.py, honk_run.py).
-
-Provides: process execution, logging, hw-reset, cooldown, cartesian product,
-CLI argument parsing, and daemon mode.
+Shared utilities for the experiment runners: process execution, logging,
+hw-reset, cooldown, cartesian product, CLI arguments, daemon mode.
 """
 
 import argparse
@@ -15,7 +13,7 @@ import time
 from datetime import datetime
 from itertools import product
 
-# Project root: parent of src/
+# Project root, parent of src/
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -96,7 +94,7 @@ def teardown_logging(log_file, log_path: str):
 # ---------------------------------------------------------------------------
 
 def fmt(val) -> str:
-    """Format a parameter value to a clean string (no trailing zeros for floats)."""
+    """Format a parameter value for paths and flags, floats without trailing zeros."""
     if isinstance(val, float):
         return f"{val:g}"
     return str(val)
@@ -148,13 +146,9 @@ def reset_hardware(db_path_base: str):
 
 
 def warn_if_cpu_unpinned():
-    """Print a warning when the CPU clock is free to drift (read-only check).
+    """Warn when the CPU governor is not 'performance' or turbo is on. Read-only.
 
-    An unpinned clock swings with temperature across runs and drags wall clock
-    with it, which is how an ingest sweep once reported a layout as faster than
-    the baseline it does strictly more work than. Both settings are lost on
-    reboot, so this is a per-boot trap worth catching before a run rather than
-    after. See README, Measurement hygiene.
+    An unpinned clock drifts with temperature. Both settings reset on reboot.
     """
     problems = []
     govs = glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor")
@@ -172,7 +166,7 @@ def warn_if_cpu_unpinned():
             if f.read().strip() != "1":
                 problems.append("turbo is on, want it off")
     except OSError:
-        pass  # not intel_pstate; nothing to assert
+        pass  # not intel_pstate
     if not problems:
         return
     print("  [WARNING] CPU clock is not pinned — timings will drift between "
@@ -186,10 +180,8 @@ def warn_if_cpu_unpinned():
 
 
 def make_result_dir(exp_name: str) -> str:
-    """Build a timestamped result directory under PROJECT_ROOT/results/.
-
-    Returns: absolute path like ``results/202604061430_seq_write/``.
-    The directory is NOT created here — callers create it with ``os.makedirs``.
+    """Timestamped result directory path under PROJECT_ROOT/results/, e.g.
+    results/20260406_1430_seq_write/. Not created here. Callers os.makedirs it.
     """
     ts = datetime.now().strftime("%Y%m%d_%H%M")
     return os.path.join(PROJECT_ROOT, "results", f"{ts}_{exp_name}")
@@ -208,7 +200,7 @@ def git_commit(path: str) -> str:
 
 
 def git_dirty(path: str) -> list:
-    """`git status --porcelain` lines: what the commit alone does not pin."""
+    """`git status --porcelain` lines."""
     try:
         return subprocess.check_output(
             ["git", "-C", path, "status", "--porcelain"],
@@ -221,8 +213,8 @@ def write_run_meta(output_dir: str, config_path: str, config: dict,
                    binary: str, log_path: str = None):
     """Record what produced a result directory in its sweep_meta.json.
 
-    The exp_set is copied in full because the file can change after the run.
-    Per-run command lines, DB paths included, stay in the run log named here.
+    The exp_set is copied in full since the file can change after the run.
+    Per-run command lines, DB paths included, are in the run log named here.
     """
     os.makedirs(output_dir, exist_ok=True)
     st = os.stat(binary)
@@ -245,12 +237,8 @@ def write_run_meta(output_dir: str, config_path: str, config: dict,
 
 
 def resolve_workload_paths(raw) -> list:
-    """Normalize a config's ``workload`` entry into a list of absolute paths.
-
-    Accepts a single path or a list of them. Relative paths are resolved
-    against PROJECT_ROOT (not the caller's cwd), so param sets can be written
-    machine-independently as ``workloads/foo.tsv``. Absolute paths pass
-    through unchanged.
+    """Absolute paths for a config's ``workload`` entry, one path or a list.
+    Relative paths resolve against PROJECT_ROOT.
     """
     paths = raw if isinstance(raw, list) else [raw]
     return [
@@ -303,7 +291,7 @@ def maybe_run_as_daemon(args):
         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=os.setpgrp)
 
-    # Write PID file so the process can be killed easily later.
+    # Write the PID file.
     pid_dir = os.path.join(PROJECT_ROOT, "logs")
     os.makedirs(pid_dir, exist_ok=True)
     pid_path = os.path.join(pid_dir, f"{proc.pid}.pid")

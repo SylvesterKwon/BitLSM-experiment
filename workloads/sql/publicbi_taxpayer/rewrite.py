@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """original/*.sql (Vertica/Tableau dialect) -> queries/*.sql (MySQL 8.0).
 
-Deterministic, auditable rewrite (README mirrors this rule list):
- R1 all "Taxpayer_N" refs -> canonical bare table `taxpayer`; column
-    qualifiers stripped (single-table queries; bare FROM keeps the harness
-    hint-injection regex working — the first occurrence of the table name
-    in the SQL must be the FROM reference).
- R2 double-quoted identifiers: known column names -> bare; anything else
-    (Tableau aliases containing ':'/'(') -> backticks.
- R3 CAST(x AS double) -> x (operands are already DOUBLE; the cast is a
-    no-op and MySQL's spelling differs — semantics identical).
+Deterministic rewrite. Rules:
+ R1 "Taxpayer_N" refs -> bare table `taxpayer`. Column qualifiers stripped.
+    The first occurrence of the table name must be the FROM reference: the
+    harness hint-injection regex relies on it.
+ R2 double-quoted identifiers: known column names -> bare, anything else
+    -> backticks. The latter are Tableau aliases with ':' or '('.
+ R3 CAST(x AS double) -> x. Operands are already DOUBLE.
  R4 CAST(x AS BIGINT) -> CAST(x AS SIGNED).
-Whitespace collapsed; everything else (constants, predicates, GROUP BY
-shape, duplicate GROUP BY terms in q20 — legal in MySQL) is verbatim.
+Whitespace collapsed. Everything else is verbatim, including the duplicate
+GROUP BY terms in q20.
 """
 import os
 import re

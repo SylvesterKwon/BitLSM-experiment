@@ -1,4 +1,6 @@
 #pragma once
+// Lazy Updates baseline. The secondary CF stores (attr, value) -> PK list,
+// appended by Merge and folded by SIValueMergeOperator at compaction and read.
 #include "binding.h"
 #include "si_benchmark_common.h"
 #include <memory>
@@ -13,7 +15,7 @@ namespace experiment {
 class SILUBinding : public Binding {
   benchmark::SIDBHandles db_;
   BitLSMOptions options_;
-  // Built once in Open(); see no_index_binding.h.
+  // Built once in Open(), see no_index_binding.h.
   std::optional<bit_lsm::ValueLayout> layout_;
   benchmark::SIStrategy strategy_ = benchmark::SIStrategy::kIndexMerge;
   rocksdb::WriteOptions wo_;

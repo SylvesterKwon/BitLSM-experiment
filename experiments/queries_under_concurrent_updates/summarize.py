@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
 """Reduce a queries_under_concurrent_updates result directory to two tidy CSVs.
 
-Several directories at once produce one combined table instead, written next
-to the last of them: queries_under_concurrent_updates_windows_all.csv /
-queries_under_concurrent_updates_summary_all.csv, the same rows with a
-leading `c` column saying which query set each came from.
+Several directories at once produce one combined table, written next to the
+last of them as queries_under_concurrent_updates_windows_all.csv and
+queries_under_concurrent_updates_summary_all.csv. Same rows, plus a leading
+`c` column naming each row's query set.
 
-queries_under_concurrent_updates_windows.csv  one row per (method, W, window): what the figure plots -- QPS,
+queries_under_concurrent_updates_windows.csv  one row per (method, W, window): QPS,
              median latency, the writer's issued count and backlog, the LSM
              stall deltas and levels at the window's end.
 queries_under_concurrent_updates_summary.csv  one row per (method, W): totals, the no-load QPS of the same
              method (its W = 0 run) and the ratio, the overload verdict.
 
-plot_latency_vs_w.py imports collect() from here, so the table and the figure are
-one computation. Both the mean and the median of the per-query latencies are carried: the
-figure plots the mean, the query-performance section reports medians. Byte
-volumes are totals over the window/run (writer-side
-flush/compaction volume, unlike the per-query index-read bytes of the read
-experiments).
+Both the mean and the median of the per-query latencies are carried. Byte
+volumes are totals over the window/run of writer-side flush/compaction.
+plot_latency_vs_w.py imports collect() from here.
 
 Usage:
     python3 experiments/queries_under_concurrent_updates/summarize.py <result_dir>
@@ -36,14 +33,12 @@ META_PATTERN = re.compile(
     r"^(?P<stem>.+)_(?P<method>bitlsm_rho[\d.]+|embedded-postings_il\d+|"
     r"embedded_bloom_bits\d+|lazy-bitmaps_rho[\d.]+)_w(?P<rate>[\d.]+)_meta\.json$")
 
-# Written once per sweep by run.py's write_sweep_meta(); not a run file, so
-# collect() must not treat it as an unrecognized run.
+# Written once per sweep by run.py. collect() skips it.
 SWEEP_META = "sweep_meta.json"
 
-# Overload verdict; every threshold lives here. A run is overloaded when the
-# writer could not keep the schedule: it issued less than this share of W,
-# or ended more than one second of updates behind, or its backlog was
-# positive and still rising over the last N windows.
+# Overload rules. The writer issued less than this share of W, or ended more
+# than one second of updates behind, or its backlog was positive and rising
+# over the last N windows.
 OVERLOAD_RATE_FRACTION = 0.95
 OVERLOAD_TAIL_WINDOWS = 3
 
@@ -90,7 +85,7 @@ def load_run(result_dir, prefix, method, rate):
 
 
 def _last_before(rows, key, limit):
-    """Last row whose integer `key` is < limit (rows are in ascending order)."""
+    """Last row whose integer `key` is < limit. Rows must be in ascending order."""
     hit = None
     for r in rows:
         if int(r[key]) < limit:
@@ -111,7 +106,7 @@ def window_rows(run):
     out = []
     for w in range(n):
         lo_ms, hi_ms = int(w * window_s * 1000), int((w + 1) * window_s * 1000)
-        last = w == n - 1  # a query ending exactly at T is in the window (in_window says so)
+        last = w == n - 1  # a query ending at T is in the window
         q = [r for r in run["queries"] if r["in_window"] == "1"
              and lo_ms <= int(r["end_ms"]) < hi_ms + (1 if last else 0)]
         row = {
@@ -159,8 +154,7 @@ def window_rows(run):
 def matched_drift(run):
     """Relative change of the mean match count between the first and the last
     complete pass over the query set. Uniform overwrites keep the marginal
-    distribution, so this should sit near 0; it is a sanity check that the
-    updates did not skew what the queries return."""
+    distribution, so this should be near 0."""
     qc = run["meta"]["query_count"]
     by_pass = {}
     for r in run["queries"]:
@@ -179,10 +173,8 @@ def run_summary(run, windows):
     rate = run["rate"]
     duration_s = meta["duration_s"]
     lat = [int(r["latency_us"]) for r in run["queries"] if r["in_window"] == "1"]
-    # The writer's last write-log row can be for sec == T (its last Put
-    # finished more than a second after T), whose backlog is
-    # ScheduledBy(T+1) - issued -- roughly W too large. updates_unissued is
-    # the driver's own ScheduledBy(T) - issued, the true B(T).
+    # updates_unissued is the driver's ScheduledBy(T) - issued. The last
+    # write-log row may be for sec == T and overstate it by about W.
     backlog_end = t["updates_unissued"] if rate > 0 else 0
     tail = [w["backlog_end"] for w in windows[-OVERLOAD_TAIL_WINDOWS:] if w["backlog_end"] != ""]
     rising = (len(tail) == OVERLOAD_TAIL_WINDOWS and all(b > 0 for b in tail)
@@ -246,8 +238,7 @@ def collect(result_dir):
 
 
 def query_set(result_dir):
-    """The query set a sweep replayed, as the `c` of its file names
-    (…_k<N>_…). Falls back to the directory's own name."""
+    """The `c` from the sweep's file names (_k<N>_), else the directory name."""
     for fname in sorted(os.listdir(result_dir)):
         m = re.search(r"_k(\d+)_", fname)
         if m:
@@ -256,9 +247,9 @@ def query_set(result_dir):
 
 
 def write_combined(result_dir, collected):
-    """One table across several sweeps: the per-sweep rows with a leading `c`
-    column saying which query set they came from. `collected` is a list of
-    (c, runs, windows). Written next to the last sweep's own CSVs."""
+    """One table across several sweeps, the per-sweep rows with a leading `c`
+    column. `collected` is a list of (c, runs, windows). Written into
+    result_dir."""
     wpath = os.path.join(result_dir, "queries_under_concurrent_updates_windows_all.csv")
     rpath = os.path.join(result_dir, "queries_under_concurrent_updates_summary_all.csv")
     with open(wpath, "w", newline="") as f:
@@ -297,8 +288,7 @@ def main():
         description="Reduce queries_under_concurrent_updates result directories to tidy CSVs")
     ap.add_argument("result_dirs", nargs="+")
     args = ap.parse_args()
-    # One directory keeps its own CSVs; several produce the combined table
-    # only, so a multi-sweep deliverable is a single pair of files.
+    # One directory writes its own CSVs. Several write only the combined table.
     combining = len(args.result_dirs) > 1
     collected = []
     for result_dir in args.result_dirs:
@@ -314,8 +304,8 @@ def main():
 
 
 def summarize_dir(result_dir, write=True):
-    """Print one directory's runs, writing its CSVs unless the caller is
-    combining several directories into one table. Returns (runs, windows)."""
+    """Print one directory's runs and write its CSVs if `write`.
+    Returns (runs, windows)."""
     runs, windows = collect(result_dir)
     if not runs:
         print(f"No *_meta.json found in {result_dir}.")

@@ -19,7 +19,7 @@ int main() {
   CHECK(p.DueNs(1) == 1'000'000);
   CHECK(p.DueNs(1500) == 1'500'000'000);
 
-  // Updates due strictly before `elapsed`: at t=0 nothing is due yet.
+  // Updates with DueNs(i) < elapsed. At t=0 nothing is due.
   CHECK(p.ScheduledBy(-5) == 0);
   CHECK(p.ScheduledBy(0) == 0);
   CHECK(p.ScheduledBy(1) == 1);            // update 0 (due at 0) is now due

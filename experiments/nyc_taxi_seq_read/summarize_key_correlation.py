@@ -1,28 +1,19 @@
 #!/usr/bin/env python3
 """Reduce the ULID key-correlation read run to two tidy CSVs.
 
-The run reads one ULID DB per method (bitlsm, bitlsm-global, embedded,
-no-index) and count_candidates.py adds, for the two BitLSM arms, how many rows
-SABI's bins selected per query. This joins the two on (workload, method,
-query_id) and splits the queries by whether any predicate is on a
-time-correlated attribute -- the ULID key carries tpep_pickup_datetime, and
-dropoff follows pickup -- because that is what changes behaviour: a single such
-predicate is where global bins lose resolution and where a block's zone map can
-prune at all.
+Joins the read logs with count_candidates.py's per-query candidate counts on
+(workload, method, query_id) and splits the queries by whether any predicate
+is on a time-correlated attribute, pickup or dropoff time. The ULID key
+carries pickup time.
 
   <output>/key_correlation_queries.csv  one row per (workload, method, query)
   <output>/key_correlation_summary.csv  one row per (k, group, method)
 
-Summary statistics follow the paper's conventions: latency is given as the
-MEDIAN of the per-query rows (the paper's usual statistic) and also as the
-MEAN, which the key-correlation figure plots because a global-bins query's
-cost is additive in the bins it touches; candidates, candidate blocks and
-data read are MEANS per query. data_read_mb is disk_read_mb - idx_read_mb and still includes SABI
-blocks loaded when an SST is first opened, so candidates and candidate blocks
-are the cleaner mechanism metrics.
-
-Before writing, the matched count of every query must agree across methods and
-be covered by both BitLSM arms' candidates; a disagreement stops the script.
+Latency is given as median and mean. Candidates, candidate blocks and data
+read are means per query. data_read_mb is disk_read_mb - idx_read_mb and
+includes SABI blocks loaded when an SST is first opened. Every query's
+matched count must agree across methods and be covered by both BitLSM arms'
+candidates, or the script stops.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/summarize_key_correlation.py \
@@ -37,10 +28,9 @@ import statistics
 import sys
 from collections import defaultdict
 
-# Two workload families share the naming: read_seq_sel{s}_k{c}_r{n} (the
-# generator's random attribute draws over a selectivity band) and
-# read_window_sel{s}_r{n} (the fixed pickup/dropoff window template at one
-# selectivity level, s in scientific notation; always two predicates).
+# Two families:
+#   read_seq_sel{s}_k{c}_r{n}  random attribute draws over a band
+#   read_window_sel{s}_r{n}    pickup/dropoff window, s in scientific notation, k = 2
 READ_PATTERN = re.compile(
     r"^read_(seq|window)_sel([\d.e+-]+?)(?:_k(\d+))?_r(\d+)_(.+)_read_log\.csv$")
 CANDIDATE_PATTERN = re.compile(
@@ -49,7 +39,7 @@ WINDOW_PREDICATES = 2
 
 TIME_CORRELATED_ATTRS = {"tpep_pickup_datetime", "tpep_dropoff_datetime"}
 
-# Method key as it appears in the file names -> label used in the paper.
+# File-name method key -> label.
 METHOD_LABELS = {
     "no-index": "No Index",
     "embedded_bloom_bits10": "Per-Block Filters",
@@ -131,7 +121,7 @@ def read_queries(read_dir, candidates):
 
 def check(rows, candidates):
     """Every method must return the same rows, and BitLSM's candidates must
-    cover them; otherwise the comparison is not measuring the same queries."""
+    cover them."""
     problems = []
     by_query = defaultdict(dict)
     for r in rows:

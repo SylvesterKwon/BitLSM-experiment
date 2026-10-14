@@ -2,8 +2,8 @@
 """
 NYC Taxi sequential read experiment.
 
-Replays taxi TSV read workloads using honk_player. DB must already exist
-(built by nyc_taxi_seq_write).
+Replays taxi TSV read workloads with honk_player. The DB must already exist,
+built by nyc_taxi_seq_write.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/run.py exp_set/<params>.json [options]
@@ -146,7 +146,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
                             sys.exit(f"DB path does not exist (required for read): {db_path}")
                         os.makedirs(output_dir, exist_ok=True)
 
-                        # Warmup: single read per db_path to populate OS page cache
+                        # One warmup read per db_path fills the OS page cache.
                         if warmup and db_path not in warmed_up_dbs:
                             print(f"  [warmup] warming up {db_path} ...")
                             with open(workload) as wf:

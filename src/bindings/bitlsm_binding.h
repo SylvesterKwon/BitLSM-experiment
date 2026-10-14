@@ -1,4 +1,5 @@
 #pragma once
+// BitLSM over bit_lsm::BitLSM.
 #include "binding.h"
 #include "bit_lsm.h"
 #include <memory>
@@ -14,9 +15,8 @@ class BitLSMBinding : public Binding {
   bool ondemand_index_ = false;
   std::shared_ptr<rocksdb::Statistics> stats_;
 
-  // Parses the BitLSM flags into the members above and fills the options a
-  // BitLSM DB opens with. Split out of Open() so BitLSMGlobalBinding writes its
-  // DB with exactly these options.
+  // Parses the BitLSM flags into the members above and fills the open options.
+  // Shared with BitLSMGlobalBinding.
   void BuildOpenOptions(int argc, char* argv[], const BitLSMOptions& opts,
                         rocksdb::Options* rocksdb_options,
                         rocksdb::BlockBasedTableOptions* table_options,

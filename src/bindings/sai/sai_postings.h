@@ -1,11 +1,9 @@
 #pragma once
-// Posting-list codec for the SAI baseline.
-// Corresponds to Cassandra's PostingsWriter/PostingsReader
-// (src/java/org/apache/cassandra/index/sai/disk/v1/postings/PostingsWriter.java:88-305):
-// ascending rowIds, delta + FoR bit-packing in blocks of 128, block skip table of
-// (offset, max). Simplified codec (u32 headers, plain skip table) — deviation D8.
-// IntersectionCursor corresponds to KeyRangeIntersectionIterator.computeNext
-// (iterators/KeyRangeIntersectionIterator.java:66-126).
+// Posting-list codec for the SAI baseline, mirroring Cassandra's
+// PostingsWriter/PostingsReader: ascending rowIds, delta + FoR bit-packing in
+// blocks of 128, and a skip table of (offset, max) per block. Headers are u32.
+// List layout: [u32 n][u32 nblocks][(u32 off, u32 max) x nblocks], then per
+// block [u32 first][u8 bpv][packed deltas].
 #include <cassert>
 #include <cstdint>
 #include <memory>

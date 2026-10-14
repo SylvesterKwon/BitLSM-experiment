@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""MyRocks integration test — plan-mode sweep (SSB-flat).
+"""MyRocks integration test, plan-mode sweep.
 
-Tests the BitLSM x MyRocks integration end-to-end at the SQL level: index
-selection (auto vs hinted plans), estimator quality (q-error vs cached
-ground truth), and per-engine plan choices over the same data.
-
-For each (engine, index_layout) cell: boot the identity-cached datadir,
-then for each query x plan run one plan-mode cell (fresh session; EXPLAIN
-JSON + optimizer_trace) and append a CSV row. Ground-truth COUNTs are
-engine-independent (all engines load the byte-identical flat file) and are
-cached once per (workload, query) under the data directory. Every engine's
-own COUNT is re-run and verified against the cached truth (cross-engine
-correctness gate) — any mismatch is reported and fails the sweep.
+Exercises the BitLSM x MyRocks integration at the SQL level: index selection
+under auto and hinted plans, estimator q-error against cached ground truth,
+and per-engine plan choices over the same data. Each (engine, index_layout)
+cell boots its cached datadir and runs one plan-mode cell per query x plan,
+each in a fresh session with EXPLAIN JSON and optimizer_trace. Ground-truth
+COUNTs are cached once per (workload, query) beside the data. Every engine's
+own COUNT is checked against them and a mismatch fails the sweep.
 
 Usage:
     python3 experiments/myrocks_integration_test/run.py exp_set/<params>.json [options]
@@ -49,20 +45,17 @@ CSV_FIELDS = [
 
 
 def extract_where(sql: str):
-    """Single-table flat queries only: text between WHERE and GROUP/ORDER."""
+    """Text between WHERE and GROUP/ORDER. Single-table flat queries only."""
     m = re.search(r"\bWHERE\b(.*?)(\bGROUP BY\b|\bORDER BY\b|;|$)",
                   sql, re.S | re.I)
     return m.group(1).strip() if m else None
 
 
 class GroundTruth:
-    """(query_id -> actual matching rows), persisted next to the data so
-    every engine and estimator iteration scores against the same truth.
+    """query_id -> matching row count, persisted beside the data.
 
-    Doubles as the cross-engine correctness gate (H2b): all engines load
-    the byte-identical flat file, so each engine's own COUNT must equal
-    the cached truth. The first engine to see a query seeds the cache;
-    every later engine verifies against it."""
+    Every engine loads the same flat file, so each engine's own COUNT must
+    equal the cached value. The first engine to see a query seeds the cache."""
 
     def __init__(self, workload):
         tables = workload.tables()
@@ -156,8 +149,8 @@ def run(config_path, dry_run, start_from, method_filter=None):
                     marker = json.load(f)
                 srv = server_for(workload, engine, layout, build_kind,
                                  eparams)
-                # M5 A/B axis: "bitlsm_estimator": false pins the M4b sysvar
-                # fallback (readonly server flag); default/true = estimator on.
+                # "bitlsm_estimator": false disables the cardinality estimator
+                # through a readonly server flag.
                 estimator_on = config.get("bitlsm_estimator", True)
                 if engine == "bitlsm" and not estimator_on:
                     srv.extra_args.append("--rocksdb-bitlsm-estimator=0")
@@ -166,13 +159,8 @@ def run(config_path, dry_run, start_from, method_filter=None):
                     binfo = srv.build_info()
                     truth_conn = srv.connect(database=workload.name)
                     if engine == "bitlsm" and estimator_on:
-                        # Measurement protocol (registry §2.5): force the
-                        # estimator's stats current before any EXPLAIN, so
-                        # estimates never race the async refresh worker.
-                        # The tables MUST be opened first — on a cold server
-                        # the registry is empty and refresh is a silent
-                        # no-op (documented trap; caused an all-fallback
-                        # q-error artifact in the 2026-07-28 rho sweep).
+                        # Refresh estimator stats before any EXPLAIN. The
+                        # tables must be open first or the refresh is a no-op.
                         rc = truth_conn.cursor()
                         rc.execute("LOCK TABLES " + ", ".join(
                             f"{t} READ" for t in workload.tables()))
@@ -198,12 +186,8 @@ def run(config_path, dry_run, start_from, method_filter=None):
                             force_index = (
                                 workload.composite_index_for(qid)
                                 if plan == "force_composite" else None)
-                            # No designed composite (taxpayer q02 has no
-                            # WHERE) -> run un-hinted, matching perf_run: the
-                            # composite cells cover the same queries as every
-                            # other cell, and the plan the layout falls back
-                            # to is the answer worth recording. forced_index
-                            # records that nothing was pinned.
+                            # q02 has no WHERE and no composite index. Run it
+                            # un-hinted.
                             exec_plan = ("auto"
                                          if plan == "force_composite"
                                          and not force_index else plan)
@@ -229,16 +213,15 @@ def run(config_path, dry_run, start_from, method_filter=None):
                                 "workload": workload.name,
                                 "engine": engine,
                                 "index_layout": layout,
-                                # The driver stamps the plan it executed; the
-                                # row belongs to the cell that asked for it.
+                                # The driver stamps the plan it executed. The
+                                # row keeps the plan the cell asked for.
                                 "plan": plan,
                                 "forced_index": force_index or "",
                                 "engine_params": ";".join(
                                     f"{k}={v}" for k, v in
                                     sorted((eparams or {}).items())),
-                                # Two cells can share every other identity
-                                # column and differ only here (e.g. the
-                                # index_merge_intersection=off control).
+                                # Part of the cell identity. Two cells can
+                                # differ only here.
                                 "session_vars": ";".join(
                                     f"{k}={v}" for k, v in
                                     sorted((cell.get("session_vars")

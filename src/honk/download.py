@@ -105,7 +105,6 @@ def main():
 
     file_list = build_file_list(years, months)
 
-    # Filter out already existing files
     to_download = []
     skipped = 0
     for filename, url in file_list:
@@ -122,7 +121,6 @@ def main():
     if skipped > 0:
         print(f"Skipping {skipped} already downloaded file(s).\n")
 
-    # Check sizes via HEAD requests
     print(f"Checking {len(to_download)} file(s)...\n")
     sizes = {}
     total_size = 0
@@ -132,7 +130,6 @@ def main():
         if size is not None:
             total_size += size
 
-    # Print file list and sizes
     print(f"{'File':<45} {'Size':>10}")
     print("-" * 57)
     for filename, url in to_download:
@@ -143,14 +140,12 @@ def main():
     print(f"  Total: {len(to_download)} file(s), {format_size(total_size)}")
     print()
 
-    # User confirmation
     if not args.yes:
         answer = input("Proceed with download? [y/N] ").strip().lower()
         if answer != "y":
             print("Aborted.")
             sys.exit(0)
 
-    # Download
     for i, (filename, url) in enumerate(to_download, 1):
         dest = os.path.join(output_dir, filename)
         print(f"[{i}/{len(to_download)}] {filename}")

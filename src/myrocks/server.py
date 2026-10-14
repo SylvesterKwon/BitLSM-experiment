@@ -1,8 +1,8 @@
-"""mysqld lifecycle for the myrocks_optimizer experiment family.
+"""mysqld lifecycle for the myrocks_integration_test experiments.
 
-One datadir per DB identity (engine x workload x index_layout x engine params);
-init + load happen once per identity (D2 datadir caching), after which runs
-only boot the server (seconds). Servers listen on a unix socket only.
+One datadir per DB identity (engine x workload x index_layout x engine params).
+init + load happen once per identity. Later runs boot the server.
+Servers listen on a unix socket only.
 """
 
 import hashlib
@@ -21,7 +21,7 @@ def build_dir(build_kind: str) -> str:
 
 
 class MysqldServer:
-    """Manages a single mysqld instance bound to one datadir."""
+    """One mysqld instance bound to one datadir."""
 
     def __init__(self, datadir: str, build_kind: str = "debug",
                  extra_args: list = None):
@@ -29,8 +29,8 @@ class MysqldServer:
         self.build_kind = build_kind
         self.mysqld = os.path.join(build_dir(build_kind),
                                    "runtime_output_directory", "mysqld")
-        # Unix socket paths are capped at ~107 chars by the kernel, so the
-        # socket lives in /tmp keyed by datadir hash, not inside the datadir.
+        # Unix socket paths are capped at ~107 chars. The socket goes in /tmp,
+        # keyed by datadir hash.
         dd_hash = hashlib.sha1(self.datadir.encode()).hexdigest()[:10]
         self.socket = f"/tmp/myrocks-bench-{dd_hash}.sock"
         self.errlog = os.path.join(self.datadir, "mysqld.err")
@@ -51,7 +51,7 @@ class MysqldServer:
         ] + self.extra_args
 
     def args_hash(self) -> str:
-        """cnf-hash for per-run metadata (D1). Excludes machine-local paths."""
+        """cnf-hash for per-run metadata. Excludes machine-local paths."""
         stable = [a for a in self.args()[1:]
                   if not a.startswith(("--datadir", "--socket", "--log-error"))]
         return hashlib.sha256("\n".join(stable).encode()).hexdigest()[:12]

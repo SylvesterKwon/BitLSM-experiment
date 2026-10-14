@@ -1,6 +1,5 @@
-// Corresponds to the embedded baseline's EmbeddedLevelIterator
-// (src/bindings/embedded/embedded_level_iterator.cpp); ported to namespace
-// experiment::sai. SAI-specific changes are marked below.
+// Level iterator for the SAI baseline, same shape as the embedded baseline's
+// EmbeddedLevelIterator.
 
 #include "sai_iterator.h"
 
@@ -59,12 +58,12 @@ SAILevelIterator::~SAILevelIterator() {
 }
 
 void SAILevelIterator::LoadFile(size_t idx) {
-  // 1. Clean up existing iterator & table handle
+  // Release the current iterator and table handle.
   valid_ = false;
   TableCache::CacheInterface cache_interface = tc_->get_cache();
   if (cur_sti_ != nullptr) {
-    // Capture the ramped readahead state before the iterator dies so the next
-    // file resumes it instead of restarting the ramp from 8K.
+    // Capture the readahead ramp before deleting the iterator. The next file
+    // resumes it.
     cur_sti_->GetReadaheadState(&readahead_file_info_);
     delete cur_sti_;
     cur_sti_ = nullptr;
@@ -74,12 +73,11 @@ void SAILevelIterator::LoadFile(size_t idx) {
     cur_table_handle_ = nullptr;
   }
 
-  // 2. Validate file index range
   if (idx >= files_.size()) {
     return;
   }
 
-  // 3. Read BlockBasedTable
+  // Look up the BlockBasedTable.
   const ReadOptions& read_options = ReadOptions();
   const FileOptions& file_options = *cfd_->soptions();
   TableCache::TypedHandle* new_table_handle = nullptr;
@@ -89,8 +87,7 @@ void SAILevelIterator::LoadFile(size_t idx) {
   Status s = tc_->FindTable(read_options, file_options, *icmp_, *file_meta,
                             &new_table_handle, cf_opts_, no_io);
   if (!s.ok()) {
-    // Unreadable SST: its rows cannot be skipped silently, so record the
-    // failure. cur_sti_ stays null and the callers below stop on status_.
+    // Unreadable SST. cur_sti_ stays null and callers stop on status_.
     std::cerr << "Failed to load SST: " << s.ToString() << "\n";
     status_ = s;
     return;
@@ -98,7 +95,7 @@ void SAILevelIterator::LoadFile(size_t idx) {
   TableReader* table = cache_interface.Value(new_table_handle);
   BlockBasedTable* bbt = static_cast<BlockBasedTable*>(table);
 
-  // 4. Prepare new SAITableIterator
+  // New SAITableIterator.
   cur_table_handle_ = new_table_handle;
   cur_sti_ = new SAITableIterator(
       bbt, options_, query_, plan_, track_source_versions_,
@@ -108,19 +105,18 @@ void SAILevelIterator::LoadFile(size_t idx) {
 }
 
 void SAILevelIterator::SeekToFirst() {
-  // 0. A failure is sticky: never restart a scan that already lost a file.
+  // A failure is sticky.
   if (!status_.ok()) {
     valid_ = false;
     return;
   }
 
-  // 1. Set file cursor to zero
   cur_file_idx_ = 0;
 
-  // 2. Load files sequentially until valid data is found
+  // Load files in order until one yields a row.
   while (cur_file_idx_ < files_.size()) {
     LoadFile(cur_file_idx_);
-    if (!status_.ok()) return;  // LoadFile failed; valid_ is already false
+    if (!status_.ok()) return;  // LoadFile failed, valid_ is already false
 
     if (cur_sti_ != nullptr) {
       cur_sti_->SeekToFirst();
@@ -128,32 +124,27 @@ void SAILevelIterator::SeekToFirst() {
         valid_ = true;
         return;
       }
-      // An invalid table iterator means "this file has no matching rows" only
-      // while its status is OK. On an error, adopt it and stop: advancing
-      // would drop every row of this file from the result.
+      // Invalid with OK status is no matching rows. On an error, adopt it and
+      // stop.
       if (!cur_sti_->status().ok()) {
         status_ = cur_sti_->status();
         return;
       }
     }
-    // If no valid data found, move next file
     cur_file_idx_++;
   }
-  // If there's no valid data at all, valid_ is set to false
 }
 
 void SAILevelIterator::Next() {
-  // 1. Check current validity
   assert(Valid());
 
-  // 2. Advance current SAITableIterator
   cur_sti_->Next();
 
-  // 3. If current table is no longer valid, move to next valid table
+  // Current table exhausted. Move to the next table with rows.
   if (!cur_sti_->Valid()) {
     valid_ = false;
-    // Read the status before the next LoadFile() destroys cur_sti_: a
-    // mid-file failure ends the scan here rather than skipping the rest.
+    // Read the status before LoadFile() destroys cur_sti_. A mid-file failure
+    // ends the scan.
     if (!cur_sti_->status().ok()) {
       status_ = cur_sti_->status();
       return;

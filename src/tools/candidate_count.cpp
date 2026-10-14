@@ -1,20 +1,10 @@
-// Per-query candidate rows of a BitLSM-format DB (bitlsm or bitlsm-global).
-//
-// For every read query in a workload, walks the live SSTs and computes the
-// rows the BitLSM query path would fetch and verify (sabi_candidates.h): the
-// bins SABI selects, combined per the query's CNF. Candidates minus matches is
-// the over-read the binning causes, which latency alone cannot separate from
-// I/O and cache effects. Offline and read-only: no timing is taken here.
-//
-//   candidate_count --db_path <db> --workload workloads/read_seq/<wl>.tsv \
-//       --indexed_attrs PULocationID,... --output <csv> [--query_limit N]
-//       [--verify]
-//
-// query_id numbers read operations in workload order, as honk_player's read
-// CSV does, so the two join on it. --verify also scans every row of every SST
-// and evaluates the query on it, reporting the true match count and any
-// matching row the candidates missed; the match count must equal
-// honk_player's records_matched and false_negatives must be 0.
+// Per-query candidate rows of a BitLSM-format DB, bitlsm or bitlsm-global.
+// For each read query, the rows the SABI query path would fetch and verify
+// across the live SSTs, see sabi_candidates.h. Candidates minus matches is
+// the binning over-read. Offline and read-only. query_id numbers reads in
+// workload order, joining honk_player's read CSV. --verify also scans every
+// row. matched must equal honk_player's records_matched and false_negatives
+// must be 0.
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -27,7 +17,7 @@
 #include <cxxopts.hpp>
 
 #define TEST_CACHE_LINE_SIZE \
-  64  // matches sabi_dump.cpp: suppresses a RocksDB-internal static_assert
+  64  // suppresses a RocksDB-internal static_assert
 
 #include "bit_lsm.h"
 #include "bit_lsm_iterator.h"
@@ -58,7 +48,7 @@ struct Query {
   uint64_t false_negatives = 0;
 };
 
-// Data blocks holding at least one candidate: the blocks the iterator reads.
+// Data blocks holding at least one candidate, the blocks the iterator reads.
 uint64_t CountBlocks(const bit_lsm::SABIReader& reader,
                      const roaring::Roaring& rows) {
   uint64_t blocks = 0;
@@ -109,8 +99,8 @@ int main(int argc, char* argv[]) {
   const bool verify = result["verify"].as<bool>();
   const uint64_t query_limit = result["query_limit"].as<uint64_t>();
 
-  // Attribute remapping exactly as honk_player does it, so ParseFilters
-  // produces the same attr indices.
+  // Attribute remapping to the indexed attr space. ParseFilters must yield
+  // honk_player's attr indices.
   auto all_columns = honk::GetTaxiColumns();
   auto col_map = honk::BuildColumnIndexMap();
   std::vector<uint32_t> indexed;
@@ -130,7 +120,7 @@ int main(int argc, char* argv[]) {
     remapped.push_back(all_columns[indexed[i]]);
   }
   bit_lsm::BitLSMOptions bitlsm_opts = honk::BuildTaxiBitLSMOptions(indexed);
-  bitlsm_opts.rho = 0.001;  // builder-only; nothing is written here
+  bitlsm_opts.rho = 0.001;  // builder-only, nothing is written here
   const bit_lsm::ValueLayout layout(bitlsm_opts);
 
   std::vector<Query> queries;
@@ -157,7 +147,7 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  // Open exactly as BitLSMBinding does (see sabi_dump.cpp).
+  // Same open options as BitLSMBinding.
   rocksdb::Options rocksdb_options;
   rocksdb_options.create_if_missing = false;
   experiment::ApplyRocksdbCommonOptions(rocksdb_options);
@@ -167,8 +157,8 @@ int main(int argc, char* argv[]) {
   bit_lsm::BitLSM db(result["db_path"].as<std::string>(), bitlsm_opts,
                      rocksdb_options, table_options);
 
-  // Memtable rows are not in any SST and the query path checks them in full,
-  // so candidates computed from SSTs alone would undercount.
+  // Memtable rows are in no SST. Candidates computed from SSTs alone would
+  // undercount.
   if (IntProperty(db, "rocksdb.num-entries-active-mem-table") != 0 ||
       IntProperty(db, "rocksdb.num-entries-imm-mem-tables") != 0) {
     std::cerr << "DB has unflushed memtable rows; candidates would be "

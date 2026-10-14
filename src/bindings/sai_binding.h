@@ -6,12 +6,11 @@
 
 namespace experiment {
 
-// RocksDB structural-equivalent port of Cassandra SAI (Storage-Attached Index).
-// Design/deviations: external plans doc 2026-07-22-sai-baseline-design.md.
+// Embedded Postings baseline, a RocksDB port of Cassandra's SAI. One
+// posting-list index blob per SSTable.
 class SAIBinding : public Binding {
   std::unique_ptr<sai::SAIDB> db_;
-  // Cassandra default: cassandra.sai.intersection_clause_limit = 2
-  // (config/CassandraRelevantProperties.java:489). <=0 means "intersect all".
+  // Cassandra's default for sai.intersection_clause_limit. <= 0 intersects all.
   int intersection_limit_ = 2;
   uint32_t scan_prefetch_depth_ = 0;
   bool ondemand_index_ = false;

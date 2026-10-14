@@ -1,62 +1,29 @@
-"""Measurement-server settings profile (parameter registry §6/§7).
+"""Measurement-server settings profile.
 
-exp_set JSONs override via a top-level "server_common" block; the defaults
-here are the registry-recorded values. Knobs are SEMANTIC and expand
-symmetrically to both engines — per-engine raw args are deliberately not
-exposed: a one-sided setting (e.g. flush_log_at_trx_commit on only one
-engine) silently distorts results (registry §7, fsync trap: the LSM
-engines drop to ~142 rows/s when only innodb's flush is relaxed).
+exp_set JSONs override DEFAULTS through a top-level "server_common" block.
+Knobs are semantic and expand to both engines. Per-engine raw args are not
+exposed: a one-sided setting distorts results.
 
     "server_common": {
         "cache_bytes": 1073741824,      # buffer pool == block cache
         "direct_io": true,              # bypass OS page cache, both engines
         "relaxed_commit_flush": true,   # flush_log_at_trx_commit=0, both
         "io_capacity_iops": 1000,       # background IO not throttled below
-        "lsm_background_jobs": 6         # the device; both engines at their
-    }                                   # vendor's current recommendation
-
-Any newly added knob must also be recorded in the parameter registry
-(bitlsm-myrocks-docs/experiment-parameter-registry.md).
+        "lsm_background_jobs": 6         # the device, both engines
+    }
 """
 
 DEFAULTS = {
     "cache_bytes": 1 << 30,
     "direct_io": True,
     "relaxed_commit_flush": True,
-    # Neither engine's background IO may be throttled below what the device
-    # can sustain. Both engines ship this knob and default it oppositely:
-    # innodb_io_capacity is 200 (a 7200rpm disk), rocksdb's rate_limiter is 0
-    # (unlimited). Running both at their defaults compares InnoDB throttled to
-    # 0.24% of this NVMe against an unthrottled RocksDB, which is a vendor
-    # default-philosophy difference, not an engine difference.
-    #
-    # 1000 is the MySQL manual's own figure for this device class (17.8.7:
-    # "for a higher-end, bus-attached SSD, consider a higher setting such as
-    # 1000"), and io_capacity_max follows the manual's paired figure of 2500.
-    # The manual also states a 20000 ceiling, but that is a "do not exceed",
-    # not a recommendation, so the device-class figure is used instead. The
-    # device measures far above either -- 82,839 4KiB random write IOPS at
-    # QD=1 on the Samsung 970 EVO Plus -- so this stays a conservative,
-    # manual-sanctioned value rather than a device-derived one.
-    #
-    # RocksDB's counterpart stays at its unlimited default; adding a rate
-    # limiter to match a number would only throttle it below the device too.
+    # innodb_io_capacity defaults to 200, a spinning-disk figure. 1000 and 2500
+    # are the MySQL manual's figures for bus-attached SSDs.
     "io_capacity_iops": 1000,
     "io_capacity_max_iops": 2500,
-    # RocksDB's max_background_jobs caps flushes + compactions together and
-    # ships at 2; its own wiki says to "start new DB projects with
-    # max_background_jobs = 6", and this repo's honk-side write experiments
-    # already run at 6 (experiments/seq_write_multi_thread/exp_set/default.json,
-    # chosen after sweeping 2..8 in sweep_bg_jobs.json). Leaving MySQL-side LSM
-    # cells at 2 would mean the same engine is configured differently between
-    # two experiments in one paper.
-    #
-    # There is no single InnoDB counterpart: its background work is split
-    # across page_cleaners / purge_threads / read_io_threads / write_io_threads,
-    # all of which already default to 4 -- current multi-core defaults, unlike
-    # io_capacity's documented 7200 RPM figure. So InnoDB needs no change here.
-    # This is not "the same number on both sides"; it is each engine at its
-    # vendor's current recommendation.
+    # RocksDB's max_background_jobs defaults to 2. 6 is RocksDB's recommendation
+    # and what the honk write experiments use. InnoDB's background threads
+    # default to 4 each.
     "lsm_background_jobs": 6,
 }
 
@@ -75,8 +42,7 @@ def resolve(server_common: dict = None) -> dict:
 
 def build_args(engine: str, profile: dict, write_path: bool = False) -> list:
     """mysqld args for one engine under a resolved profile. write_path=True
-    additionally neutralizes the OS page cache on the LSM write path
-    (flush/compaction), mirroring innodb O_DIRECT's write-side effect."""
+    also bypasses the OS page cache for LSM flush and compaction."""
     args = list(COMMON_ARGS)
     if engine == "innodb":
         args.append(f"--innodb-buffer-pool-size={profile['cache_bytes']}")
@@ -89,7 +55,8 @@ def build_args(engine: str, profile: dict, write_path: bool = False) -> list:
                  f"{profile['io_capacity_max_iops']}"]
     elif engine in ("myrocks", "bitlsm"):
         args.append(f"--rocksdb-block-cache-size={profile['cache_bytes']}")
-        # Index metadata resident from boot, so cold measures data I/O only.
+        # Index/filter blocks outside the block cache, resident from boot. Cold
+        # then measures data I/O only.
         args.append(
             f"--rocksdb-max-background-jobs={profile['lsm_background_jobs']}")
         args += ["--rocksdb-max-open-files=-1",
@@ -101,9 +68,8 @@ def build_args(engine: str, profile: dict, write_path: bool = False) -> list:
                 args.append("--rocksdb-use-direct-io-for-flush-and-compaction=1")
         if profile["relaxed_commit_flush"]:
             args.append("--rocksdb-flush-log-at-trx-commit=0")
-        # io_capacity_iops' counterpart: rocksdb_rate_limiter_bytes_per_sec
-        # defaults to 0 (unlimited), which is already "not throttled below the
-        # device". Left unset on purpose -- see DEFAULTS.
+        # No io_capacity_iops counterpart: rocksdb_rate_limiter_bytes_per_sec
+        # defaults to unlimited.
     else:
         raise ValueError(f"unknown engine: {engine}")
     return args

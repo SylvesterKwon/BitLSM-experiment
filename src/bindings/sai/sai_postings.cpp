@@ -21,12 +21,8 @@ void PackDeltas(std::string& out, const uint32_t* deltas, uint32_t cnt, uint32_t
   if (acc_bits > 0) out.push_back(static_cast<char>(acc & 0xFF));
 }
 
-// Number of bits needed to represent v (v is always >= 1 here: deltas are
-// strictly positive since PostingsBuilder::Add requires strictly ascending
-// rows). Loop is bounded at 32 so it never evaluates `v >> 32`, which would
-// be undefined behavior for a uint32_t (shift amount == type width) — the
-// naive `while ((v >> b) != 0) ++b;` hits this for deltas needing exactly
-// 32 bits, i.e. gaps >= 2^31 between consecutive rows.
+// Bits needed for v >= 1. Capped at 32 because v >> 32 is undefined for
+// uint32_t. Gaps >= 2^31 need 32 bits.
 uint32_t BitsFor(uint32_t v) {
   uint32_t b = 1;
   while (b < 32 && (v >> b) != 0) ++b;
@@ -113,12 +109,12 @@ void PostingsCursor::Next() {
 
 void PostingsCursor::AdvanceTo(uint32_t t) {
   if (!valid_ || Row() >= t) return;
-  // 1. Find first block whose max >= t via the skip table.
+  // First block whose max >= t, via the skip table.
   uint32_t b = cur_block_;
   while (b < nblocks_ && GetU32(skip_ + b * 8 + 4) < t) ++b;
   if (b >= nblocks_) { valid_ = false; return; }
   if (b != cur_block_) LoadBlock(b);
-  // 2. lower_bound within the decoded block.
+  // lower_bound within the decoded block.
   auto it = std::lower_bound(decoded_.begin() + pos_, decoded_.end(), t);
   pos_ = static_cast<uint32_t>(it - decoded_.begin());
   // block max >= t guarantees pos_ < decoded_.size()
@@ -130,10 +126,8 @@ IntersectionCursor::IntersectionCursor(
   Align();
 }
 
-// Corresponds to Cassandra's KeyRangeIntersectionIterator.computeNext
-// (iterators/KeyRangeIntersectionIterator.java:66-126): compute the highest
-// current key, advance every lagging child to it; an overshoot raises the
-// target and restarts; all-equal emits.
+// Advance every lagging child to the highest current key. An overshoot raises
+// the target.
 void IntersectionCursor::Align() {
   valid_ = false;
   if (children_.empty()) return;
@@ -163,7 +157,7 @@ void IntersectionCursor::Align() {
 }
 
 void IntersectionCursor::Next() {
-  children_[0]->Next();  // advance one child, realign (advanceOneRange analogue)
+  children_[0]->Next();  // advance one child, realign
   Align();
 }
 

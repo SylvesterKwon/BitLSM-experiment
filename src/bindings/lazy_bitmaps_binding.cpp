@@ -71,8 +71,7 @@ void LazyBitmapsBinding::Open(int argc, char* argv[],
 }
 
 void LazyBitmapsBinding::OpenDB(int max_background_jobs) {
-  // The setup of OpenSITransactionDB (si_benchmark_common.h) with one more
-  // column family; kept inline because that helper opens exactly two.
+  // OpenSITransactionDB's setup with a third column family.
   rocksdb::Options o;
   o.create_if_missing = true;
   o.create_missing_column_families = true;
@@ -86,7 +85,7 @@ void LazyBitmapsBinding::OpenDB(int max_background_jobs) {
   ApplyRocksdbCommonTableOptions(base_table);
   o.table_factory.reset(rocksdb::NewBlockBasedTableFactory(base_table));
 
-  // Record CF: whole-key Bloom, as every method's record CF.
+  // Record CF, whole-key Bloom.
   rocksdb::ColumnFamilyOptions primary(o);
   primary.level_compaction_dynamic_level_bytes = true;
   rocksdb::BlockBasedTableOptions primary_table;
@@ -95,10 +94,8 @@ void LazyBitmapsBinding::OpenDB(int max_background_jobs) {
   primary.table_factory.reset(
       rocksdb::NewBlockBasedTableFactory(primary_table));
 
-  // Index CFs: the options of Lazy Updates' secondary CF (no filter), plus
-  // the OR merge operator on lazy_bitmaps. rowid_map keys are dense and
-  // ascending, so every SST covers one contiguous rowid span and a point
-  // lookup is pruned by file range without a Bloom.
+  // Index CFs. No filter, plus the OR merge operator on lazy_bitmaps. rowid_map
+  // keys are dense and ascending, so SST key ranges prune point lookups.
   rocksdb::ColumnFamilyOptions index(o);
   index.level_compaction_dynamic_level_bytes = true;
   rocksdb::ColumnFamilyOptions bitmaps(index);
@@ -149,8 +146,7 @@ void LazyBitmapsBinding::LoadOrCreatePolicy(const std::string& policy_path,
 }
 
 void LazyBitmapsBinding::RecoverRowidCounter() {
-  // rowid_map is ordered by rowid, so its last key is the maximum ever
-  // assigned; no per-put counter write is needed for durability.
+  // rowid_map's last key is the maximum rowid ever assigned.
   std::unique_ptr<rocksdb::Iterator> it(
       db_->NewIterator(rocksdb::ReadOptions(), cf_[kRowidMap]));
   it->SeekToLast();
@@ -189,8 +185,8 @@ void LazyBitmapsBinding::Put(const std::string& pk,
 
 namespace {
 
-// Thread-local RocksDB counters, on at the default perf level, so per-phase
-// deltas give the index bytes without a Statistics object.
+// Thread-local RocksDB perf counters, on at the default perf level. Per-phase
+// deltas give the index bytes.
 struct PerfSnapshot {
   uint64_t reads, bytes, hits;
   static PerfSnapshot Now() {
@@ -203,7 +199,7 @@ struct PerfSnapshot {
   }
 };
 
-constexpr size_t kMultiGetBatch = 1000000;  // as ScanByIndexMerge
+constexpr size_t kMultiGetBatch = 1000000;
 
 }  // namespace
 
@@ -218,15 +214,14 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
   const PerfSnapshot p0 = PerfSnapshot::Now();
   lazy_bitmaps::tl_operands_folded = 0;
 
-  // One snapshot for the three column families, so the reads cannot drift
-  // apart under a concurrent writer.
+  // One snapshot for the three column families, so reads agree under a
+  // concurrent writer.
   const rocksdb::Snapshot* snap = db_->GetSnapshot();
   rocksdb::ReadOptions ro;
   ro.snapshot = snap;
 
-  // 1. AND over the predicates of the OR over each predicate's bins. Get and
-  // the iterator return the fully folded bitmap; that fold is part of the
-  // query and is never cached across queries.
+  // 1. AND over predicates of the OR over each predicate's bins. Get and the
+  // iterator return the folded bitmap. The fold is not cached.
   roaring::Roaring q;
   bool first = true;
   std::string key, upper;
@@ -273,8 +268,8 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
   const uint64_t n_q = q.cardinality();
   const PerfSnapshot p1 = PerfSnapshot::Now();
 
-  // 2. rowid -> PK, then dedup on PK: the rowids of an updated PK collapse
-  // here, so the primary is fetched once per PK.
+  // 2. rowid -> PK, then dedup on PK. The rowids of an updated PK collapse
+  // here.
   std::vector<std::string> pks;
   pks.reserve(n_q);
   {
@@ -302,8 +297,8 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
   const uint64_t n_pk = pks.size();
   const PerfSnapshot p2 = PerfSnapshot::Now();
 
-  // 3. The latest record of every PK, checked against the whole CNF: bin
-  // false positives and stale rowids fall out here, deleted PKs are NotFound.
+  // 3. Check the latest record of every PK against the CNF. Bin false
+  // positives and stale rowids drop out here. Deleted PKs are NotFound.
   uint64_t matched = 0;
   {
     std::vector<rocksdb::Slice> keys(std::min(kMultiGetBatch, pks.size()));
@@ -383,8 +378,7 @@ std::string LazyBitmapsBinding::ParamSuffix() const {
 
 void LazyBitmapsBinding::Close() {
   if (!db_) return;
-  // Per-CF on-disk size for the run log (Table 2 reports the sum and the
-  // prose says how much is rowid_map).
+  // Per-CF on-disk size for the run log.
   static const char* const kNames[] = {"primary", "lazy_bitmaps", "rowid_map"};
   std::cout << "[LazyBitmaps] sst bytes:";
   for (int i = 0; i < 3; ++i) {

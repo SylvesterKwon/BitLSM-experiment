@@ -1,7 +1,6 @@
 #pragma once
-// Corresponds to BitLSM's bit_lsm_iterator.h
-// (third_party/BitLSM/src/include/bit_lsm_iterator.h); ported into namespace
-// experiment::embedded, class names changed, and predicate swapped to
+// Iterator stack for the Per-Block Filters baseline. Corresponds class for
+// class to BitLSM's bit_lsm_iterator.h, with the predicate swapped to
 // EmbeddedCodec::Evaluate.
 
 #include <bit_lsm_query.h>
@@ -25,22 +24,15 @@
 
 namespace experiment::embedded {
 
-// Source level reported by iterators whose row came from a memtable rather
-// than an SST. Mirrors BitLSM's kMemtableSourceLevel.
+// Source level reported for rows from a memtable.
 inline constexpr int kMemtableSourceLevel = -1;
 
-// Abstract base class for internal iterators used by the embedded scan engine.
-// Corresponds to BitLSM's SABIInternalIterator
-// (third_party/BitLSM/src/include/bit_lsm_iterator.h); ported, predicate
-// swapped to EmbeddedCodec::Evaluate.
+// Base class of the scan's internal iterators.
 class EmbeddedInternalIterator {
  protected:
   bool valid_ = false;
-  // OK unless iteration hit an error. Sticky: once an iterator fails it stays
-  // failed, because the failure (an index block that will not load) is not
-  // recoverable by re-seeking the same iterator. Every layer must therefore
-  // distinguish "!Valid() and OK" (exhausted) from "!Valid() and !OK"
-  // (stopped early), never treating the latter as end-of-data.
+  // Sticky. Once non-OK it stays non-OK. !Valid() with OK status is exhausted.
+  // !Valid() with non-OK status is an error.
   rocksdb::Status status_;
 
  public:
@@ -51,38 +43,30 @@ class EmbeddedInternalIterator {
   virtual rocksdb::Status status() const { return status_; }
   virtual rocksdb::Slice key() const = 0;
   virtual rocksdb::Slice value() const = 0;
-  // Provenance of the current row, used by EmbeddedIterator's shadow check to
-  // decide whether the authoritative MultiGet can be skipped. Defaults suit a
-  // memtable source, which has no file and whose rows the checker probes
-  // directly. Mirrors BitLSM's SABIInternalIterator (PR #41).
+  // Provenance of the current row, for EmbeddedIterator's shadow check. The
+  // defaults describe a memtable source.
   virtual int SourceLevel() const { return kMemtableSourceLevel; }
   virtual uint64_t SourceFileNumber() const { return 0; }
-  // True when a newer version of this row exists in the SAME file, which the
-  // checker cannot see: it deliberately ignores the candidate's own file.
+  // True when a newer version of this row exists in the same file. The shadow
+  // checker does not inspect in-file versions.
   virtual bool SourceHasNewerVersion() const { return false; }
 };
 
-// Forward declarations
 class EmbeddedIterator;
 class EmbeddedMergingIterator;
 class EmbeddedLevelIterator;
 class EmbeddedTableIterator;
 class EmbeddedMemTableIterator;
 
-// Memtable scan iterator for the embedded baseline.
-// Corresponds to BitLSM's BitLSMMemTableIterator
-// (third_party/BitLSM/src/include/bit_lsm_iterator.h); ported, predicate
-// swapped to EmbeddedCodec::Evaluate.
+// Memtable scan.
 class EmbeddedMemTableIterator : public EmbeddedInternalIterator {
  private:
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
+  bit_lsm::ValueLayout layout_{options_};  // built once
   rocksdb::MemTable* mem_;
   bit_lsm::BitLSMQuery query_;
 
-  // Internal status for iterating
+  // iter_ is allocated in arena_ and destroyed in place.
   rocksdb::Arena arena_;
   rocksdb::InternalIterator* iter_ = nullptr;
 
@@ -99,67 +83,52 @@ class EmbeddedMemTableIterator : public EmbeddedInternalIterator {
   rocksdb::Slice value() const override;
 };
 
-// Per-SST table iterator with BLOCK-LEVEL PRUNING for the embedded baseline.
-// Corresponds to BitLSM's SABITableIterator
-// (third_party/BitLSM/src/include/bit_lsm_iterator.h); block-pruning predicate
-// is BF+raw zone map instead of a bitmap. SABI selects exact ROW indexes from a
-// bitmap; this iterator selects candidate BLOCKS from BF/zonemap and then scans
-// EVERY entry in each candidate block, applying EmbeddedCodec::Evaluate exactly.
+// Per-SST scan with block-level pruning. Selects candidate blocks by Bloom
+// filter and zone map, then runs every entry of each candidate block through
+// EmbeddedCodec::Evaluate.
 class EmbeddedTableIterator : public EmbeddedInternalIterator {
  private:
-  // Table & query context
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
+  bit_lsm::ValueLayout layout_{options_};  // built once
   rocksdb::BlockBasedTable* bbt_;
-  // Holds the index entry (and its parsed EmbeddedIndexReader) for this
-  // iterator's lifetime: a block cache pin when cache_index_and_filter_blocks
-  // is on (evictable after release), or an unowned reference to the
-  // table-lifetime pin in Rep when off. Either way valid only while the table
-  // reader stays alive. Declared before every member that references reader
-  // state — members are destroyed in reverse order, so this must die last.
+  // Holds the index entry and its EmbeddedIndexReader for this iterator's
+  // lifetime. A block cache pin when cache_index_and_filter_blocks is on, else
+  // an unowned reference to Rep's table-lifetime pin. Valid only while the
+  // table reader lives. Declared first so it is destroyed after its users.
   rocksdb::CachableEntry<rocksdb::Block_kUserDefinedIndex> udi_entry_;
-  EmbeddedIndexReader* idx_ = nullptr;  // points into udi_entry_; null on failure
+  EmbeddedIndexReader* idx_ = nullptr;  // points into udi_entry_, null on failure
   bit_lsm::BitLSMQuery query_;
 
   // Candidate blocks selected by the flat-AND BF + zone-map predicate.
   std::vector<rocksdb::BlockHandle> candidate_blocks_;
   int32_t cur_block_idx_ = -1;  // current index into candidate_blocks_
 
-  // Promoted to a member variable to enable zero-copy evaluation: keeping this
-  // iterator alive pins the underlying data block, so PinSlice() values stay
-  // valid (mirrors SABITableIterator).
+  // Kept alive across the buffered matches. It pins the data block the
+  // PinSlice() values in values_buf_ point into.
   std::unique_ptr<rocksdb::DataBlockIter> biter_;
-  // RocksDB's standard adaptive readahead for this scan's data block reads,
-  // the same mechanism BlockBasedTableIterator uses and the one BitLSM wired
-  // into SABITableIterator (BitLSM PR #38). Its FilePrefetchBuffer is created
-  // lazily by PrefetchIfNeeded once the block access pattern turns
-  // near-sequential, so a sparse candidate-block set never triggers readahead.
+  // RocksDB's adaptive readahead for data block reads. Engages only once block
+  // access turns near-sequential.
   rocksdb::BlockPrefetcher block_prefetcher_;
-  // Same queue BitLSM's scan uses (block_prefetch_queue.h). Zone maps prune at
-  // block granularity, so candidate_blocks_ is complete before the first read
-  // and the block set is as knowable here as it is there.
+  // Explicit block prefetch. candidate_blocks_ is complete before the first
+  // read.
   std::vector<std::pair<uint32_t, rocksdb::BlockHandle>> prefetch_targets_;
   bit_lsm::BlockPrefetchQueue prefetch_queue_;
   std::vector<rocksdb::PinnableSlice> keys_buf_;
   std::vector<rocksdb::PinnableSlice> values_buf_;
   int32_t buf_idx_ = 0;  // cursor within the buffered matches
 
-  // Whether the block walk must record in-file shadowing; only the shadow
-  // check needs it, so a scan without it pays nothing.
+  // Whether the block walk records in-file shadowing, for the shadow check.
   bool track_source_versions_ = false;
   int source_level_ = kMemtableSourceLevel;
   uint64_t file_number_ = 0;
-  // A range tombstone in this file can cover a row without leaving a point
-  // entry, and neither the block walk nor ShadowChecker (which skips the
-  // candidate's own file) can see it. Such a file is never provably clean.
+  // A range tombstone can shadow a row without a point entry the block walk or
+  // ShadowChecker would see. Every row of such a file is reported as shadowed.
   bool source_has_range_del_ = false;
-  // Parallel to keys_buf_: 1 when a newer version of that row was seen
-  // earlier in the same block (or could not be ruled out).
+  // Parallel to keys_buf_. 1 when a newer version of that row was seen earlier
+  // in the same block or could not be ruled out.
   std::vector<uint8_t> shadowed_buf_;
-  // Previous entry's user key, copied because the block iterator decodes keys
-  // in place and Next() overwrites the buffer.
+  // Previous entry's user key, copied. The block iterator decodes keys in place
+  // and Next() overwrites the buffer.
   std::string prev_user_key_;
 
   // Build candidate_blocks_ from the per-block BF / zone-map regions.
@@ -185,16 +154,12 @@ class EmbeddedTableIterator : public EmbeddedInternalIterator {
     if (!track_source_versions_) return false;
     return source_has_range_del_ || shadowed_buf_[buf_idx_] != 0;
   }
-  // Carry the adaptive-readahead ramp across the files of a level scan, the
-  // way LevelIterator hands ReadaheadFileInfo between BlockBasedTableIterators
-  // so a new file resumes at the ramped readahead size instead of 8K
-  // (BitLSM PR #39).
+  // Carry the readahead ramp across the files of a level scan.
   void GetReadaheadState(rocksdb::ReadaheadFileInfo* readahead_file_info);
   void SetReadaheadState(rocksdb::ReadaheadFileInfo* readahead_file_info);
 };
 
-// IteratorComparator for EmbeddedMergingIterator's min-heap.
-// Corresponds to BitLSM's IteratorComparator (bit_lsm_iterator.h).
+// Min-heap comparator for EmbeddedMergingIterator.
 struct EmbeddedIteratorComparator {
   const rocksdb::InternalKeyComparator* icmp_;
   EmbeddedIteratorComparator(
@@ -206,10 +171,7 @@ struct EmbeddedIteratorComparator {
   }
 };
 
-// Per-level SST iterator for the embedded baseline.
-// Corresponds to BitLSM's BitLSMLevelIterator
-// (third_party/BitLSM/src/include/bit_lsm_level_iterator.cpp); ported,
-// SABITableIterator replaced with EmbeddedTableIterator.
+// Per-level SST scan.
 class EmbeddedLevelIterator : public EmbeddedInternalIterator {
  private:
   uint32_t level_;
@@ -227,8 +189,7 @@ class EmbeddedLevelIterator : public EmbeddedInternalIterator {
   uint32_t cur_file_idx_;
   rocksdb::TableCache::TypedHandle* cur_table_handle_;
   EmbeddedTableIterator* cur_sti_;
-  // Readahead state of the last file whose scan built a prefetch buffer,
-  // handed to each newly opened file so the ramp survives file switches.
+  // Readahead state carried from the previous file.
   rocksdb::ReadaheadFileInfo readahead_file_info_;
   bool track_source_versions_;
 
@@ -249,11 +210,7 @@ class EmbeddedLevelIterator : public EmbeddedInternalIterator {
   bool SourceHasNewerVersion() const override;
 };
 
-// Merging iterator for the embedded baseline.
-// Corresponds to BitLSM's BitLSMMergingIterator
-// (third_party/BitLSM/src/include/bit_lsm_merging_iterator.cpp); ported,
-// SABITableIterator replaced with EmbeddedTableIterator,
-// BitLSMMemTableIterator replaced with EmbeddedMemTableIterator.
+// Heap merge over memtables, L0 files and L1+ levels.
 class EmbeddedMergingIterator : public EmbeddedInternalIterator {
  private:
   bit_lsm::BitLSMOptions options_;
@@ -292,11 +249,8 @@ class EmbeddedMergingIterator : public EmbeddedInternalIterator {
   }
 };
 
-// Top-level iterator for the embedded baseline.
-// Corresponds to BitLSM's BitLSMIterator
-// (third_party/BitLSM/src/include/bit_lsm_iterator.cpp); ported,
-// BitLSMMergingIterator replaced with EmbeddedMergingIterator,
-// value cross-check uses EmbeddedCodec::Evaluate via query_.CheckCondition.
+// Top-level iterator. Batches candidates from the merge and verifies them with
+// MultiGet unless the shadow check shows no newer version can exist.
 class EmbeddedIterator : public EmbeddedInternalIterator {
  private:
   rocksdb::DB* db_;
@@ -308,9 +262,7 @@ class EmbeddedIterator : public EmbeddedInternalIterator {
 
   EmbeddedMergingIterator* smi_;
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
+  bit_lsm::ValueLayout layout_{options_};  // built once
   bit_lsm::BitLSMQuery query_;
 
   std::vector<std::string> batch_keys_;
@@ -319,17 +271,15 @@ class EmbeddedIterator : public EmbeddedInternalIterator {
 
   std::string latest_user_key_added;
 
-  // Shadow check (port of BitLSM PR #41): a candidate the scan already read is
-  // the answer unless a newer version may live somewhere the per-SST scan
-  // cannot see, so only the unprovable ones need the MultiGet re-fetch.
+  // Shadow check. A candidate needs the MultiGet re-fetch only if a newer
+  // version may exist where the per-SST scan cannot see it.
   std::unique_ptr<bit_lsm::ShadowChecker> checker_;
   // Owns the ScanContext the checker holds by reference.
   std::unique_ptr<bit_lsm::ScanContext> scan_ctx_;
   bool check_enabled_ = false;
-  // Whole-scan authority: on a settled DB no candidate can be shadowed at all,
-  // so entire batches skip the re-fetch without any per-key probing.
+  // Settled DB, no candidate can be shadowed. Whole batches skip the re-fetch.
   bool authoritative_scan_ = false;
-  // Reused per batch so the candidate loop allocates nothing steady-state.
+  // Reused across batches.
   std::vector<std::string> candidate_keys_;
   std::vector<std::string> candidate_values_;
   std::vector<rocksdb::SequenceNumber> candidate_seqnos_;
@@ -350,9 +300,7 @@ class EmbeddedIterator : public EmbeddedInternalIterator {
   void Next() override;
   rocksdb::Slice key() const override;
   rocksdb::Slice value() const override;
-  // Shadow-check instrumentation, mirroring BitLSMIterator's TEST_ accessors:
-  // lets a test assert the skip actually ran rather than passing vacuously,
-  // and lets an experiment report the baseline's skip rate.
+  // Shadow-check counters for tests and skip-rate reporting.
   uint64_t TEST_SkippedKeys() const { return skipped_keys_; }
   uint64_t TEST_CheckedKeys() const { return checked_keys_; }
   bool TEST_CheckEnabled() const { return check_enabled_; }

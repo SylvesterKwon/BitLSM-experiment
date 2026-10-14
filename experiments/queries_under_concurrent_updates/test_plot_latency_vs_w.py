@@ -1,4 +1,4 @@
-"""Unit tests for plot_latency_vs_w.py (python3 -m unittest). Runs headless (Agg)."""
+"""Unit tests for plot_latency_vs_w.py. Run with python3 -m unittest, headless via Agg."""
 
 import math
 import os
@@ -29,7 +29,7 @@ class FigureTest(unittest.TestCase):
         for ax in fig.axes:
             self.assertEqual(ax.get_yscale(), "linear")
             self.assertEqual(ax.get_ylim()[0], 0)
-        # Each panel is a different query set, so the y axes are independent.
+        # y axes are independent, one query set per panel.
         self.assertFalse(fig.axes[0].get_shared_y_axes().joined(fig.axes[0], fig.axes[1]))
         self.assertEqual([t.get_text() for t in fig.axes[0].get_xticklabels()], ["0", ""])
         self.assertEqual([t.get_text() for t in fig.axes[1].get_xticklabels()], ["0", "", "200"])

@@ -1,37 +1,24 @@
 #pragma once
-// Row codec + predicate evaluation for the Embedded baseline.
-//
-// The row format is shared with every other method (bit_lsm's EncodeValue /
-// DecodeAttr), and this class only forwards to it. It used to carry its own
-// copy, which was byte-identical to BitLSM's format when the baseline landed
-// and then drifted when BitLSM moved to the schema-derived v2 format: the old
-// format spends four bytes on an offset per attribute where v2 packs
-// fixed-width attributes into slots, so the same row came out 8 bytes larger at
-// one attribute and 72 bytes larger at thirty-two. That is a difference in how
-// a row is written, not in how it is indexed, and it landed on database size and
-// on scan bytes -- the very things this baseline is compared on. Sharing the
-// format removes it.
-//
-// What stays independent is what the baseline actually contributes: the
-// per-block Bloom filter and zone map (embedded_index*), the block-pruning read
-// stack, and the predicate evaluation below, which never calls
-// BitLSMQuery::CheckCondition.
+// Row codec and predicate evaluation for the Per-Block Filters baseline. Rows
+// use bit_lsm's shared format, ValueLayout, EncodeValue and DecodeAttr. Every
+// method writes identical rows and differs only in indexing. The predicate
+// below is the baseline's own.
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
-#include "bit_lsm_option.h"  // bit_lsm::BitLSMOptions, IndexType  (harness API)
+#include "bit_lsm_option.h"  // bit_lsm::BitLSMOptions, IndexType
 #include "bit_lsm_query.h"   // bit_lsm::BitLSMQuery, QueryCondition, CompareOp
-#include "bit_lsm_utils.h"   // the shared row format: ValueLayout, Encode/Decode
+#include "bit_lsm_utils.h"   // ValueLayout, EncodeValue, DecodeAttr
 
 namespace experiment::embedded {
 
 class EmbeddedCodec {
  public:
-  // The layout is derived from the schema once and reused: building one costs
-  // four vector allocations, and these run per row.
+  // The layout is built from the schema once and passed in. Building one
+  // allocates four vectors.
   static void Encode(const bit_lsm::ValueLayout& layout,
                      const std::vector<Attr>& attrs, std::string_view payload,
                      std::string& out) {
@@ -60,8 +47,7 @@ class EmbeddedCodec {
   static bool EvalOne(const bit_lsm::QueryCondition& c, std::string_view value,
                       const bit_lsm::ValueLayout& layout) {
     auto a = DecodeAttr(layout, value, c.attr_idx);
-    // A NULL attribute matches no comparison; the shared format can carry one
-    // even though this experiment's schemas declare no nullable attribute.
+    // A NULL attribute matches no comparison.
     if (std::holds_alternative<std::monostate>(a)) return false;
     if (layout.specs[c.attr_idx].index_type == bit_lsm::IndexType::kEquality) {
       return c.op == bit_lsm::CompareOp::EQUAL &&

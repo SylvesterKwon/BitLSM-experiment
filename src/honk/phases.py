@@ -27,12 +27,10 @@ logger = logging.getLogger(__name__)
 
 
 class PKReservoir:
-    """Fixed-size reservoir maintaining uniform random sampling over all appended keys.
+    """Fixed-size reservoir, uniform over all appended keys.
 
-    Uses Algorithm R (Vitter, 1985) to keep at most *capacity* keys in memory
-    while guaranteeing that every key ever appended has equal probability of
-    being selected by :meth:`random_choice`.  This bounds memory usage to
-    O(capacity) regardless of total write count.
+    Algorithm R. Memory is O(capacity). Every appended key is equally likely
+    from random_choice().
     """
 
     _DEFAULT_CAPACITY = 100_000
@@ -62,7 +60,7 @@ class PKReservoir:
 
 
 def _row_to_dict(row: pd.Series) -> dict:
-    """Convert a DataFrame row to a plain dict."""
+    """Convert a DataFrame row to a dict."""
     return row.to_dict()
 
 
@@ -192,7 +190,7 @@ def _run_write_only(
     chunk = cursor.consume(phase.rows)
 
     if phase.update_ratio > 0:
-        # Row-by-row path: interleaved updates require sequential processing
+        # Row-by-row: updates are interleaved per row.
         records = chunk.to_dict("records")
         for record in records:
             pk = pk_gen.one(pickup_ms_from_value(record.get(PICKUP_COL)), rng)
@@ -201,7 +199,6 @@ def _run_write_only(
             _emit_updates(phase.update_ratio, pk_buffer, cursor, writer, rng)
         return
 
-    # Fast path: batch processing (no interleaved updates)
     _write_batch(chunk, writer, rng, pk_buffer, pk_gen)
 
 
@@ -212,15 +209,15 @@ def _write_batch(
     pk_buffer: PKReservoir,
     pk_gen: PKGenerator,
 ) -> None:
-    """Write a DataFrame chunk using the fast batch path."""
+    """Write a DataFrame chunk via the batch path."""
     n = len(chunk)
     for start in range(0, n, _WRITE_CHUNK):
         end = min(start + _WRITE_CHUNK, n)
         sub = chunk.iloc[start:end]
         batch_n = end - start
 
-        # Pickup epoch-ms for ULID PKs (no effect in uuid mode; pure data, so
-        # it does not perturb the RNG stream -> uuid output stays reproducible).
+        # Pickup epoch-ms for ulid PKs. Ignored in uuid mode. Does not touch
+        # the RNG.
         pickup_ms = (
             sub[PICKUP_COL].astype("datetime64[ms]").astype("int64").to_numpy()
         )
@@ -259,10 +256,10 @@ def run_write_with_periodic_queries(
     rows_already_written: int,
     pk_gen: PKGenerator,
 ) -> None:
-    """Write rows with a deterministic QUERY every *query_interval* PUTs.
+    """Write rows with one query every *query_interval* writes.
 
-    Selectivity of each query is validated against the cumulative data
-    (rows_already_written + rows written so far in this call).
+    Each query's selectivity is validated against the rows written so far,
+    rows_already_written plus this call's.
     """
     logger.info(
         "Interleave: %d rows, query every %d writes, %d queries expected",
@@ -276,7 +273,7 @@ def run_write_with_periodic_queries(
         _write_batch(chunk, writer, rng, pk_buffer, pk_gen)
         written += batch_size
 
-        # Insert query after every full interval
+        # Only after a full interval. A trailing partial batch gets no query.
         if batch_size == query_interval:
             cumulative_n = rows_already_written + written
             cumulative_df = df.iloc[:cumulative_n]
@@ -300,7 +297,7 @@ def _run_read_only(
     logger.info("Phase '%s': read_only, %d reads, %d query blocks", phase.label, phase.num_queries, len(phase.queries))
     probs, blocks = _build_query_sampler(phase.queries)
     block_indices = np.arange(len(blocks))
-    # Pre-sample all block selections at once (avoids per-iteration rng.choice overhead)
+    # Pre-sample every block choice at once. Per-iteration rng.choice is slow.
     sampled = rng.choice(block_indices, p=probs, size=phase.num_queries)
     for idx in sampled:
         block = blocks[idx]
@@ -339,20 +336,16 @@ def _run_mixed(
     chunk = cursor.consume(phase.rows)
     records = chunk.to_dict("records")
     for record in records:
-        # Write
         pk = pk_gen.one(pickup_ms_from_value(record.get(PICKUP_COL)), rng)
         writer.write_row(pk, record)
         pk_buffer.append(pk, rng)
 
-        # Updates
         _emit_updates(phase.update_ratio, pk_buffer, cursor, writer, rng)
 
-        # Determine read count
         num_reads = int_part
         if frac_part > 0 and rng.random() < frac_part:
             num_reads += 1
 
-        # Generate reads
         for _ in range(num_reads):
             idx = rng.choice(block_indices, p=probs)
             block = blocks[idx]

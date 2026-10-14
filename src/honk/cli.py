@@ -47,24 +47,19 @@ def cmd_run(args: argparse.Namespace) -> None:
     output_dir = args.output_dir
     data_dir = args.data_dir
 
-    # Load config
     try:
         config = load_config(config_path)
     except HonkConfigError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Derive output basename from config filename
     config_stem = os.path.splitext(os.path.basename(config_path))[0]
 
-    # Create output directory
     os.makedirs(output_dir, exist_ok=True)
 
-    # Setup logging
     log_path = os.path.join(output_dir, f"{config_stem}.log")
     _setup_logging(log_path)
 
-    # Resolve dataset file paths
     file_paths = []
     for fname in config.dataset:
         path = os.path.join(data_dir, fname)
@@ -73,10 +68,8 @@ def cmd_run(args: argparse.Namespace) -> None:
             sys.exit(1)
         file_paths.append(path)
 
-    # Build filter generators
     columns = ALL_COLUMNS
 
-    # Load dataset
     logger.info("Loading %d dataset file(s)... (pk_mode=%s, shuffle=%s)",
                 len(file_paths), config.pk_mode, config.shuffle)
     t0 = time.time()
@@ -84,10 +77,8 @@ def cmd_run(args: argparse.Namespace) -> None:
                            shuffle=config.shuffle, seed=config.seed)
     logger.info("Loaded %d rows in %.1fs", cursor.total_rows, time.time() - t0)
 
-    # Resolve unspecified rows to full dataset size
     resolve_rows(config, cursor.total_rows)
 
-    # Validate row budget
     try:
         validate_row_budget(config, cursor.total_rows)
     except HonkConfigError as e:
@@ -102,7 +93,6 @@ def cmd_run(args: argparse.Namespace) -> None:
     two_point_gen = TwoPointFilterGenerator(df, columns, rng)
     guided_gen = GuidedTwoPointFilterGenerator(df, columns, rng)
 
-    # Execute phases
     tsv_path = os.path.join(output_dir, f"{config_stem}.tsv")
     logger.info("Generating workload → %s", tsv_path)
     t0 = time.time()
@@ -115,7 +105,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def cmd_ingestion(args: argparse.Namespace) -> None:
-    """Execute the 'ingestion' subcommand (6.2.2 Query Performance Under Active Ingestion)."""
+    """Execute the 'ingestion' subcommand."""
     output_dir = args.output_dir
     data_dir = args.data_dir
     seed = args.seed
@@ -131,14 +121,12 @@ def cmd_ingestion(args: argparse.Namespace) -> None:
     log_path = os.path.join(output_dir, "ingestion.log")
     _setup_logging(log_path)
 
-    # Discover dataset files
     file_paths = sorted(globmod.glob(os.path.join(data_dir, "*.parquet")))
     if not file_paths:
         logger.error("No .parquet files found in %s", data_dir)
         sys.exit(1)
     logger.info("Found %d parquet file(s) in %s", len(file_paths), data_dir)
 
-    # Load dataset
     columns = ALL_COLUMNS
     pk_gen = PKGenerator(args.pk_mode)
     logger.info("Loading dataset... (pk_mode=%s, shuffle=%s)", args.pk_mode, args.shuffle)
@@ -179,11 +167,9 @@ def cmd_ingestion(args: argparse.Namespace) -> None:
     pk_buffer = PKReservoir()
 
     with TSVWriter(tsv_path) as writer:
-        # Phase 1: Pre-load (write only)
         preload_phase = WriteOnlyPhase(label="preload", rows=preload_rows)
         _run_write_only(preload_phase, cursor, writer, rng, pk_buffer, pk_gen)
 
-        # Phase 2: Interleave (writes + periodic queries)
         run_write_with_periodic_queries(
             rows=interleave_rows,
             query_interval=query_interval,
@@ -208,7 +194,7 @@ def cmd_ingestion(args: argparse.Namespace) -> None:
 
 
 def cmd_overwrite(args: argparse.Namespace) -> None:
-    """Execute the 'overwrite' subcommand (query-under-ingestion update sequence)."""
+    """Execute the 'overwrite' subcommand."""
     os.makedirs(args.output_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(args.config))[0]
     _setup_logging(os.path.join(args.output_dir, stem + ".cli.log"))
@@ -228,7 +214,7 @@ def main() -> None:
     run_parser.add_argument("--output_dir", required=True, help="Output directory")
     run_parser.add_argument("--data_dir", default="./data", help="Base directory for dataset files (default: ./data)")
 
-    ing_parser = subparsers.add_parser("ingestion", help="Generate 6.2.2 query-under-ingestion workload")
+    ing_parser = subparsers.add_parser("ingestion", help="Generate the query-under-ingestion workload")
     ing_parser.add_argument("--output_dir", required=True, help="Output directory")
     ing_parser.add_argument("--data_dir", default="./data", help="Base directory for parquet files")
     ing_parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")

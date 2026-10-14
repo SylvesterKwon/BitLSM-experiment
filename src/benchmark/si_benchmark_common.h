@@ -14,7 +14,7 @@
 
 namespace benchmark {
 
-// ---------- Multi-attribute query strategy ----------
+// Multi-attribute query strategy.
 
 enum class SIStrategy { kIndexMerge, kPostFiltering };
 
@@ -35,11 +35,10 @@ struct SILookup {
   SILookupType type;
   bit_lsm::IndexType attr_type;
 
-  // For kPointLookup (UNORDERED + EQUAL):
-  // Multiple values represent OR within a clause (e.g., attr=1 OR attr=3).
+  // kPointLookup, kEquality + EQUAL. Several values OR'd within the clause.
   std::vector<std::string> sk_values;
 
-  // For kRangeScan (ORDERED + range ops):
+  // kRangeScan, kRange. Half-open by default, [lower, upper).
   std::optional<double> lower_bound;
   bool lower_inclusive = true; // >= vs >
   std::optional<double> upper_bound;
@@ -55,15 +54,14 @@ inline SIQueryPlan MapQueryToSILookups(const bit_lsm::BitLSMQuery& query,
                                        const bit_lsm::BitLSMOptions& options) {
   SIQueryPlan plan;
 
-  // Group ORDERED conditions by attr_idx to coalesce bounds.
-  // Reserve a slot in si_lookups on first encounter so that clause_groups
-  // ordering (e.g. hint-based reorder) is preserved.
-  std::unordered_map<uint32_t, size_t> range_slot; // attr_idx → si_lookups index
+  // kRange bounds on one attr coalesce into one lookup. Its slot is reserved on
+  // first encounter, preserving clause_groups order.
+  std::unordered_map<uint32_t, size_t> range_slot; // attr_idx -> lookup slot
 
-  // Process each clause (AND between clauses, OR within a clause).
+  // AND between clauses, OR within a clause.
   for (const auto& clause : query.clause_groups) {
-    // Check if this clause is a pure categorical OR on a single attr
-    // (all conditions are EQUAL on the same categorical attr).
+    // EQUALs on one kEquality attr become one point lookup. GetPKList unions
+    // the values.
     bool pure_cat_or = !clause.empty();
     uint32_t cat_attr = clause.empty() ? 0 : clause[0].attr_idx;
     for (const auto& cond : clause) {
@@ -76,7 +74,6 @@ inline SIQueryPlan MapQueryToSILookups(const bit_lsm::BitLSMQuery& query,
     }
 
     if (pure_cat_or) {
-      // Single multi-value point lookup (OR union handled in GetPKList)
       SILookup lk;
       lk.attr_idx = cat_attr;
       lk.type = SILookupType::kPointLookup;
@@ -85,10 +82,8 @@ inline SIQueryPlan MapQueryToSILookups(const bit_lsm::BitLSMQuery& query,
         lk.sk_values.push_back(std::get<std::string>(cond.value));
       plan.si_lookups.push_back(std::move(lk));
     } else if (clause.size() == 1) {
-      // Single-condition clause (common case: AND-only queries)
       const auto& cond = clause[0];
       if (options.attr_specs[cond.attr_idx].index_type == bit_lsm::IndexType::kRange) {
-        // Reserve a slot on first encounter to preserve clause ordering
         auto [it, inserted] = range_slot.emplace(cond.attr_idx,
                                                   plan.si_lookups.size());
         if (inserted) {
@@ -124,15 +119,15 @@ inline SIQueryPlan MapQueryToSILookups(const bit_lsm::BitLSMQuery& query,
         plan.post_filter_query.clause_groups.push_back(clause);
       }
     } else {
-      // Mixed clause (different attrs or non-EQUAL ops) → post-filter
+      // Mixed clause, several attrs or non-EQUAL ops. Post-filter.
       plan.post_filter_query.clause_groups.push_back(clause);
     }
-  } // end for (clause)
+  }
 
   return plan;
 }
 
-// ---------- Merge operator for lazy updates (LU) ----------
+// Merge operator for si-lu's lazy updates.
 
 class SIValueMergeOperator : public rocksdb::MergeOperator {
 public:
@@ -157,7 +152,7 @@ public:
   }
 };
 
-// ---------- Common TransactionDB open ----------
+// Common TransactionDB open.
 
 struct SIDBHandles {
   rocksdb::TransactionDB* txn_db = nullptr;
@@ -189,24 +184,23 @@ inline SIDBHandles OpenSITransactionDB(
 
   rocksdb::ColumnFamilyOptions primary_cf_opts(opts);
   primary_cf_opts.level_compaction_dynamic_level_bytes = true;
-  // Record-CF Bloom on the primary CF only; the secondary CF keeps its own
-  // filter (si-ck prefix Bloom via override) or none (si-lu/eager).
+  // Record-CF Bloom on the primary CF only. The secondary CF keeps its own
+  // filter, the si-ck prefix Bloom via override, or none for si-lu/eager.
   rocksdb::BlockBasedTableOptions primary_table_options;
   experiment::ApplyRocksdbCommonTableOptions(primary_table_options);
   experiment::ApplyRecordCfBloom(primary_table_options);
   primary_cf_opts.table_factory.reset(
       rocksdb::NewBlockBasedTableFactory(primary_table_options));
 
-  // Merge SI CF options with base
   rocksdb::ColumnFamilyOptions si_cf_opts(opts);
   si_cf_opts.level_compaction_dynamic_level_bytes = true;
   if (si_cf_opts_override.merge_operator)
     si_cf_opts.merge_operator = si_cf_opts_override.merge_operator;
   if (si_cf_opts_override.prefix_extractor)
     si_cf_opts.prefix_extractor = si_cf_opts_override.prefix_extractor;
-  // Secondary factory: the caller's distinguishing bits (si-ck sets
-  // whole_key_filtering + a prefix Bloom) plus the shared table regime. Without
-  // an override the secondary CF inherits the common base factory.
+  // Secondary CF table factory. The caller's override on the common table
+  // options, else the base. si-ck overrides with whole-key filtering plus a
+  // prefix Bloom.
   if (si_table_override) {
     experiment::ApplyRocksdbCommonTableOptions(*si_table_override);
     si_cf_opts.table_factory.reset(
@@ -242,17 +236,16 @@ inline void CloseSITransactionDB(SIDBHandles& h) {
   std::cout << "DB successfully closed\n";
 }
 
-// ---------- Common Scan helpers ----------
+// Common Scan helpers.
 
-// IndexMerge: lookup each SI, intersect PK lists, MultiGet, post-filter
+// IndexMerge: lookup each SI, intersect PK lists, MultiGet, post-filter.
 inline ReadResult ScanByIndexMerge(
     rocksdb::TransactionDB* txn_db,
     const std::vector<rocksdb::ColumnFamilyHandle*>& cf_handles,
     SIQueryPlan& plan, const bit_lsm::BitLSMOptions& options, uint64_t n,
     std::function<std::vector<std::string>(const SILookup&)> GetPKList) {
   auto start = std::chrono::high_resolution_clock::now();
-  // One layout for the whole scan: CheckCondition takes a cached layout, and
-  // building one per candidate row costs four vector allocations.
+  // One layout per scan.
   const bit_lsm::ValueLayout layout(options);
 
   bool is_first = true;
@@ -272,7 +265,6 @@ inline ReadResult ScanByIndexMerge(
       break;
   }
 
-  // MultiGet from primary CF (batched)
   uint64_t matched = 0;
   if (!merged.empty()) {
     static constexpr size_t kBatchSize = 1000000;
@@ -310,7 +302,7 @@ inline ReadResult ScanByIndexMerge(
           n > 0 ? static_cast<double>(matched) / n : 0.0};
 }
 
-// PostFiltering: lookup first SI, MultiGet, filter all remaining conditions
+// PostFiltering: lookup the first SI, MultiGet, filter remaining conditions.
 inline ReadResult ScanByPostFiltering(
     rocksdb::TransactionDB* txn_db,
     const std::vector<rocksdb::ColumnFamilyHandle*>& cf_handles,
@@ -318,19 +310,17 @@ inline ReadResult ScanByPostFiltering(
     const bit_lsm::BitLSMOptions& options, uint64_t n,
     std::function<std::vector<std::string>(const SILookup&)> GetPKList) {
   auto start = std::chrono::high_resolution_clock::now();
-  // One layout for the whole scan; see ScanByIndexMerge.
+  // One layout per scan.
   const bit_lsm::ValueLayout layout(options);
 
-  // Use first SI lookup only (caller may reorder clause_groups via
-  // most_selective_attr hint so that the most selective attr lands here).
+  // First SI lookup only. The caller's most_selective_attr hint reorders
+  // clause_groups to put the most selective attr here.
   auto pk_list = GetPKList(plan.si_lookups[0]);
 
-  // Build filter query: all conditions except those for the first SI lookup's
-  // attr
+  // Filter query, every clause not solely on the first lookup's attr.
   uint32_t first_attr = plan.si_lookups[0].attr_idx;
   bit_lsm::BitLSMQuery filter_query;
   for (const auto& clause : original_query.clause_groups) {
-    // Keep clauses that don't solely target the first SI lookup's attr
     bool dominated = true;
     for (const auto& cond : clause) {
       if (cond.attr_idx != first_attr) {
@@ -379,7 +369,7 @@ inline ReadResult ScanByPostFiltering(
           n > 0 ? static_cast<double>(matched) / n : 0.0};
 }
 
-// Full table scan fallback
+// Full table scan fallback.
 inline ReadResult
 ScanFullTable(rocksdb::TransactionDB* txn_db,
               const std::vector<rocksdb::ColumnFamilyHandle*>& cf_handles,
@@ -388,7 +378,7 @@ ScanFullTable(rocksdb::TransactionDB* txn_db,
   rocksdb::ReadOptions ro;
   auto* it = txn_db->NewIterator(ro, cf_handles[0]);
   uint64_t matched = 0, total = 0;
-  // One layout for the whole scan; see ScanByIndexMerge.
+  // One layout per scan.
   const bit_lsm::ValueLayout layout(options);
   auto start = std::chrono::high_resolution_clock::now();
   for (it->SeekToFirst(); it->Valid(); it->Next()) {

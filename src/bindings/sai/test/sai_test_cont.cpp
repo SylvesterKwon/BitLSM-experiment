@@ -39,7 +39,7 @@ static std::vector<uint32_t> Drain(RowCursor* c) {
 
 int main() {
   const double inf = std::numeric_limits<double>::infinity();
-  // 1. Empty region.
+  // Empty region.
   {
     std::string r = Build({});
     ContReader rd(r.data());
@@ -47,24 +47,22 @@ int main() {
     assert(rd.Estimate(-inf, true, inf, true) == 0);
     assert(rd.OpenCursor(-inf, true, inf, true) == nullptr);
   }
-  // 2. Small: fewer than one block, values interleaved with rowIds.
+  // Small, fewer than one block, values interleaved with rowIds.
   {
     std::vector<Pt> pts = {{5.0, 10}, {1.0, 20}, {5.0, 3}, {2.5, 40}, {9.0, 1}};
     std::string r = Build(pts);
     ContReader rd(r.data());
     assert(!rd.Empty() && rd.MinValue() == 1.0 && rd.MaxValue() == 9.0);
     auto c = rd.OpenCursor(2.5, true, 5.0, true);
-    assert(Drain(c.get()) == Oracle(pts, 2.5, true, 5.0, true));  // {3,10,40}
-    auto c2 = rd.OpenCursor(2.5, false, 5.0, false);              // exclusive both
+    assert(Drain(c.get()) == Oracle(pts, 2.5, true, 5.0, true));
+    auto c2 = rd.OpenCursor(2.5, false, 5.0, false);
     assert(Drain(c2.get()) == Oracle(pts, 2.5, false, 5.0, false));
     auto c3 = rd.OpenCursor(100.0, true, 200.0, true);
     assert(Drain(c3.get()).empty());
-    // Degenerate equality [v,v].
     auto c4 = rd.OpenCursor(5.0, true, 5.0, true);
     assert(Drain(c4.get()) == (std::vector<uint32_t>{3, 10}));
   }
-  // 3. Multi-block (3.5 blocks) + estimate semantics (upper bound, exact when
-  //    block-aligned) + fuzz vs oracle.
+  // 3.5 blocks, fuzz vs oracle. Estimate is an upper bound.
   {
     std::mt19937 gen(23);
     std::vector<Pt> pts;
@@ -72,7 +70,6 @@ int main() {
       pts.push_back({static_cast<double>(gen() % 100000) / 10.0, i});
     std::string r = Build(pts);
     ContReader rd(r.data());
-    // Full range: estimate exact, cursor returns every rowId.
     assert(rd.Estimate(-inf, true, inf, true) == pts.size());
     auto all = Drain(rd.OpenCursor(-inf, true, inf, true).get());
     assert(all == Oracle(pts, -inf, true, inf, true));
@@ -83,7 +80,7 @@ int main() {
       auto got = Drain(rd.OpenCursor(lo, loi, hi, hii).get());
       auto want = Oracle(pts, lo, loi, hi, hii);
       assert(got == want);
-      assert(rd.Estimate(lo, loi, hi, hii) >= want.size());  // upper bound
+      assert(rd.Estimate(lo, loi, hi, hii) >= want.size());
     }
   }
   std::printf("sai_test_cont OK\n");

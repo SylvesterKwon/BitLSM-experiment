@@ -24,7 +24,7 @@ static std::vector<uint32_t> Drain(RowCursor& c) {
 }
 
 int main() {
-  // 1. Round-trip: empty, single, exactly 128, 128+1, large random.
+  // Round-trip: empty, single, 128, 129, large random.
   {
     std::string s = Ser({});
     PostingsCursor c(s.data());
@@ -47,13 +47,13 @@ int main() {
     PostingsCursor c(s.data());
     assert(Drain(c) == rows);
   }
-  // 2. AdvanceTo: exact hit, between values, before first, past last, repeated.
+  // AdvanceTo: hit, between values, before first, past last, repeated.
   {
     std::string s = Ser({10, 20, 30, 300, 4000});
     PostingsCursor c(s.data());
     c.AdvanceTo(20); assert(c.Valid() && c.Row() == 20);
     c.AdvanceTo(21); assert(c.Valid() && c.Row() == 30);
-    c.AdvanceTo(30); assert(c.Valid() && c.Row() == 30);  // no-op when already there
+    c.AdvanceTo(30); assert(c.Valid() && c.Row() == 30);
     c.AdvanceTo(301); assert(c.Valid() && c.Row() == 4000);
     c.AdvanceTo(4001); assert(!c.Valid());
   }
@@ -65,7 +65,7 @@ int main() {
     c.AdvanceTo(5005); assert(c.Valid() && c.Row() == 5010);
     c.AdvanceTo(9990); assert(c.Valid() && c.Row() == 9990);
   }
-  // 3. IntersectionCursor: 2-way and 3-way, disjoint, subset, empty child.
+  // IntersectionCursor: 2-way and 3-way, disjoint, subset, empty child.
   {
     auto mk = [](std::vector<uint32_t> v) {
       auto s = std::make_shared<std::string>(Ser(v));
@@ -94,9 +94,7 @@ int main() {
     IntersectionCursor ic3(std::move(cs3));
     assert(Drain(ic3) == (std::vector<uint32_t>{10, 20}));
   }
-  // 4. 32-bit delta round-trip: exercises BitsFor at bpv==32 (a delta of
-  // exactly 2^31), the path touched by the fix for a prior UB bug in the
-  // naive `while ((v >> b) != 0) ++b;` shift-by-type-width loop.
+  // 32-bit delta round-trip: BitsFor at bpv == 32, a delta of 2^31.
   {
     std::vector<uint32_t> rows = {0u, 0x80000000u};
     std::string s = Ser(rows);
@@ -104,14 +102,13 @@ int main() {
     assert(Drain(c) == rows);
     assert(!c.Valid());
   }
-  {  // mix of a large (>=2^31) delta with small deltas in the same block.
+  {  // a >= 2^31 delta mixed with small deltas in the same block.
     std::vector<uint32_t> rows = {5u, 7u, 0x80000005u, 0x80000007u};
     std::string s = Ser(rows);
     PostingsCursor c(s.data());
     assert(Drain(c) == rows);
   }
-  // 5. IntersectionCursor::AdvanceTo: skip ahead across children, no-op when
-  // the target is behind the current row, and past-end invalidation.
+  // IntersectionCursor::AdvanceTo across children, backward no-op, past end.
   {
     auto mk = [](std::vector<uint32_t> v) {
       auto s = std::make_shared<std::string>(Ser(v));
@@ -128,15 +125,14 @@ int main() {
     IntersectionCursor ic(std::move(cs));  // common rows: {10, 50, 90}
     ic.AdvanceTo(50);
     assert(ic.Valid() && ic.Row() == 50);
-    ic.AdvanceTo(0);  // below current row -> no-op
+    ic.AdvanceTo(0);
     assert(ic.Valid() && ic.Row() == 50);
     ic.AdvanceTo(51);
     assert(ic.Valid() && ic.Row() == 90);
     ic.AdvanceTo(1000);
     assert(!ic.Valid());
   }
-  // 6. IntersectionCursor with an empty-list child: intersection is empty
-  // from the very start, regardless of the other children's contents.
+  // IntersectionCursor with an empty child is empty from the start.
   {
     auto mk = [](std::vector<uint32_t> v) {
       auto s = std::make_shared<std::string>(Ser(v));

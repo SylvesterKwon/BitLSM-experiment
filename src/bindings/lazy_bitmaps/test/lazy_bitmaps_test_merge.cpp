@@ -1,4 +1,4 @@
-// Assert-based test of RoaringOrMergeOperator through a real RocksDB.
+// Assert-based test of RoaringOrMergeOperator through RocksDB.
 // Run: ./build/bin/lazy_bitmaps_test_merge
 #include "lazy_bitmaps_merge.h"
 
@@ -45,14 +45,14 @@ int main() {
   for (uint32_t r = 0; r < 3000; ++r) assert(bm.contains(r * 7));
   assert(tl_operands_folded == 3000);
 
-  // A flush partial-merges them: the L0 file holds ONE operand for the key.
+  // A flush partial-merges them. The L0 file holds one operand for the key.
   assert(db->Flush(rocksdb::FlushOptions()).ok());
   tl_operands_folded = 0;
   assert(GetBitmap(db, "k") == bm);
   assert(tl_operands_folded == 1);
 
-  // New operands stack on the flushed one; bottommost compaction turns the
-  // stack into a plain value, so a Get folds nothing.
+  // New operands stack on the flushed one. Bottommost compaction turns the
+  // stack into a value. A Get then folds nothing.
   for (uint32_t r = 0; r < 10; ++r)
     assert(db->Merge(rocksdb::WriteOptions(), "k", operand.Bytes(100000 + r)).ok());
   tl_operands_folded = 0;
@@ -65,7 +65,7 @@ int main() {
   assert(GetBitmap(db, "k") == bm2);
   assert(tl_operands_folded == 0);
 
-  // Direct PartialMergeMulti: OR of operands, and only of operands.
+  // Direct PartialMergeMulti. OR of the operands.
   RoaringOrMergeOperator op;
   std::deque<rocksdb::Slice> ops;
   const std::string a(operand.Bytes(1));

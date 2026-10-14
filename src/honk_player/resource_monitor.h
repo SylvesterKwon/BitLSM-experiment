@@ -24,9 +24,8 @@ class ResourceMonitor {
                      std::chrono::steady_clock::now() - start_)
                      .count();
 
-    // VmHWM is the kernel's peak RSS since process start, so the last row
-    // (taken after the drain) holds the run's peak even where it fell between
-    // two checkpoints.
+    // VmHWM is the peak RSS since process start. The last row, after the
+    // drain, holds the run's peak.
     sample_csv_ << ts_ns << "," << insertions << "," << ReadStatusKb("VmRSS")
                 << "," << ReadStatusKb("VmHWM") << "\n";
     sample_csv_.flush();
@@ -85,9 +84,8 @@ class ResourceMonitor {
                         std::istreambuf_iterator<char>());
     auto rparen = content.rfind(')');
     if (rparen == std::string::npos) return;
-    // Fields after "comm" — stat fields 3..N. utime is field 14, stime is 15.
-    // After ')' there is " <state> <ppid> ..." — token index 0 is state.
-    // utime → token index 11, stime → token index 12.
+    // Tokens after ')' are stat fields 3..N. utime is field 14, token 11.
+    // stime is field 15, token 12.
     std::string rest = content.substr(rparen + 1);
     int idx = 0;
     size_t pos = 0;

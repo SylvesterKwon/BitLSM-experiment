@@ -22,7 +22,7 @@ def _json_default(obj: Any) -> Any:
 
 
 class TSVWriter:
-    """Writes workload operations to a TSV file."""
+    """TSV writer for workload operations."""
 
     def __init__(self, path: str):
         self._f: IO[str] = open(path, "w", buffering=8 * 1024 * 1024)

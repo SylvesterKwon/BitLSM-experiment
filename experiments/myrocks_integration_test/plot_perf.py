@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """Plot query latency per cell for myrocks_integration_test perf-mode runs.
 
-Reads the `perf_mode.csv` written by perf_run.py and totals cold and warm
-latency over the queries every cell has in common -- the composite cells skip
-any query with no designed composite, so summing each cell over its own query
-set would compare different workloads.
-
-By default only the configuration each cell would actually be deployed in is
-drawn (`auto`, or `force_composite` where the cell has no unhinted plan),
-plus `ignore_bi` as the paired control that turns the bitmap off inside the
-same datadir. --all-plans draws every hinted variant as well.
-
-Latency spans two orders of magnitude on taxpayer, so outliers are truncated
-at a cap and marked with a wavy axis break, their true value printed above
-the bar; --log switches to a log axis and --cap sets the cut by hand.
+Reads perf_run.py's perf_mode.csv and totals cold and warm latency over the
+queries every cell has in common. By default draws each cell's `auto` plan,
+or `force_composite` where the cell has no unhinted plan. --all-plans adds
+the hinted variants. Bars above a cap are truncated and marked with a wavy
+axis break, the value printed above the bar. --log uses a log axis and --cap
+sets the cut.
 """
 
 import argparse
@@ -26,12 +19,8 @@ import numpy as np
 plt.rcParams.update({"font.size": 6})
 
 
-# (engine, index_layout, session_vars_present, plan) -> label, colour.
-# Ordered so the BitLSM cells sit next to the baseline they are argued against.
-# Engine is carried by colour + legend, so the tick labels name only the
-# index layout -- spelling out the engine here overruns the tick spacing.
-# The layout names are the paper's proper nouns, spelled as the read and
-# ingest figures spell them.
+# (engine, index_layout, session_vars_present, plan) -> label, colour, in
+# plot order. Labels name only the layout. Colour carries the engine.
 PRIMARY = [
     (("bitlsm", "bi_v1", False, "auto"), "BitLSM", "#E04040"),
     (("bitlsm", "sk_bi_v1", False, "auto"), "Single + BitLSM", "#9B1B1B"),
@@ -97,7 +86,7 @@ def draw_axis_break(ax, xc, width, y, height, waves=4):
 
 
 def scale_for(values):
-    """Plot in seconds once milliseconds stop being readable on the axis."""
+    """Plot in seconds once the largest value reaches 10000 ms."""
     if max(values) >= 10000:
         return 1000.0, "s", lambda v: f"{v:,.0f}"
     return 1.0, "ms", lambda v: f"{v:,.0f}"

@@ -1,7 +1,7 @@
 """Synthetic queries_under_concurrent_updates result directory for the summarize and
-plot tests. Every number is chosen so the expected statistics are exact:
-T = 6 s in 2 s windows, three queries in the set, one query finishing every
-500 ms at 400 us each -> 4 queries per window, QPS 2.0, four complete passes.
+plot tests. T = 6 s in 2 s windows, three queries in the set, one query
+finishing every 500 ms at 400 us each -> 4 queries per window, QPS 2.0, four
+complete passes.
 """
 
 import json
@@ -35,7 +35,7 @@ def _lsm_row(t_ms):
 def write_run(root, method, rate, actual_rate=None, tail_backlog=(0, 0, 0),
               matched_last_pass=100, latency_us=400):
     """One run's four files. `tail_backlog` is the writer's backlog at the end
-    of each of the three windows; `actual_rate` defaults to `rate`."""
+    of each of the three windows. `actual_rate` defaults to `rate`."""
     prefix = os.path.join(root, f"read_seq_sel0.0001_k3_r300_{method}_w{rate:g}")
     n = DURATION_S * 2  # queries completed inside T
     last_pass = n // QUERY_COUNT - 1
@@ -94,9 +94,10 @@ def write_run(root, method, rate, actual_rate=None, tail_backlog=(0, 0, 0),
 
 
 def make_result_dir(root, overloaded_method=None, rising_method=None):
-    """Three methods at W = 0 and W = 100. `overloaded_method` runs at 90/s
-    (rate rule); `rising_method` gets an extra W = 200 run whose backlog rises
-    1, 2, 3 over the last three windows (tail rule) while its rate holds."""
+    """Three methods at W = 0 and W = 100. `overloaded_method` runs at 90/s,
+    the rate rule. `rising_method` gets an extra W = 200 run whose backlog
+    rises 1, 2, 3 over the last three windows, the tail rule, with its rate
+    held at W."""
     os.makedirs(root, exist_ok=True)
     for m in METHODS:
         write_run(root, m, 0)

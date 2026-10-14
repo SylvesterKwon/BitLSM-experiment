@@ -1,26 +1,13 @@
 #!/usr/bin/env python3
-"""Plot the ULID key-correlation subsection: latency against query selectivity.
+"""Plot ULID key-correlation latency against query selectivity.
 
-One single-column panel over the read_window workloads: the window template
-(pickup >= x AND dropoff < y) generated at ten selectivity levels spaced
-evenly in log10 over [1e-5, 1e-2], every query pinned to its level within
-2 %. Each point is the MEAN latency of one level's queries for one method
-(see level_stat for why not the median), and the levels are joined by lines,
-as in the paper's other sweeps. The
-curve is the mechanism: BitLSM-Global sits on a floor while the query selects
-fewer rows than one global bin holds (it fetches the whole bin however narrow
-the window), BitLSM tracks the query because its per-SST bins are minutes
-wide, and the two meet where the query outgrows a global bin. Per-Block
-Filters lie on BitLSM throughout: block zone maps prune fully once the
-predicate is on the key-correlated attribute.
+One single-column panel over the read_window workloads. These are pickup >= x
+AND dropoff < y at ten selectivity levels, log-spaced over [1e-5, 1e-2]. Each
+point is the mean latency of one level's queries for one method, levels
+joined by lines. See level_stat for the choice of mean.
 
-Selectivity is the axis so the floor reads against rho: with equi-depth bins
-every global pickup bin holds 1/bins of the rows (1/1821 at rho = 0.001, the
-attr_num/rho budget shared by the greedy over six attributes), and the text
-can name that level without the figure marking it.
-
-Input: the read_window result directory (key_correlation_queries.csv from
-summarize_key_correlation.py).
+Input: the read_window result directory holding key_correlation_queries.csv
+from summarize_key_correlation.py.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/plot_key_correlation.py <window_result_dir> \
@@ -38,8 +25,6 @@ import matplotlib.ticker as mticker
 
 plt.rcParams.update({
     "font.size": 6,
-    # Ticks point into the axes, short and hairline-thin, matching
-    # seq_write_wa/plot.py.
     "xtick.direction": "in", "ytick.direction": "in",
     "xtick.major.size": 2, "ytick.major.size": 2,
     "xtick.minor.size": 1, "ytick.minor.size": 1,
@@ -47,26 +32,16 @@ plt.rcParams.update({
     "xtick.minor.width": 0.3, "ytick.minor.width": 0.3,
 })
 
-# Height/width of the plot box. The paper's grid cells are 0.702, but that was
-# measured on 1.3-in-wide cells; a lone box spanning the column at 0.702 is
-# 2 in tall, so this one is flatter by request. Pinned, with the figure height
-# derived from the box plus the furniture it carries rather than left to
-# tight_layout.
+# Plot-box height/width. The figure height is derived from it below.
 PANEL_BOX_ASPECT = 0.5
 FIG_W = 3.333               # single text column, inches
-LEFT, RIGHT = 0.135, 0.965  # room for the y label, and for the last x
-                            # tick label ($10^{-2}$) to sit on the right edge
+LEFT, RIGHT = 0.135, 0.965  # room for the y label and the last x tick label
 LEGEND_H = 0.20             # legend strip above the box
-TICKS_H = 0.15              # x tick labels under the box (math text is taller)
+TICKS_H = 0.15              # x tick labels under the box
 XLABEL_H = 0.15             # x label under the ticks
 
-# (method key as in the result file names, legend label, color, marker,
-# linestyle). Per-Block Filters and BitLSM keep nyc_taxi_seq_read/plot.py's
-# colors; BitLSM-Global's orange is its own convention (CLAUDE.md figure
-# style). Per-Block Filters coincide with BitLSM over the whole axis, so they
-# are dashed with a thin plus marker and drawn last: a solid line with a
-# filled marker would simply cover the other. The dash here marks overlap, not
-# a variant of the same method as elsewhere in the paper.
+# (file-name key, legend label, color, marker, linestyle). Per-Block Filters
+# overlap BitLSM, so they are dashed, plus-marked and drawn last.
 METHODS = [
     ("embedded_bloom_bits10", "Per-Block Filters", "#1FA8A0", "+",
      (0, (2, 1.2))),
@@ -75,7 +50,7 @@ METHODS = [
 ]
 DRAW_ORDER = ["bitlsm-global_rho0.001", "bitlsm_rho0.001",
               "embedded_bloom_bits10"]
-# The x range: the levels' span, so every decade gets a tick label.
+# Span of the levels. Every decade gets a tick label.
 SEL_MIN, SEL_MAX = 1e-5, 1e-2
 
 QUERIES_CSV = "key_correlation_queries.csv"
@@ -84,9 +59,8 @@ QUERIES_CSV = "key_correlation_queries.csv"
 def load_levels(result_dir):
     """{method: {level selectivity: [latency ms, ...]}} over the window queries.
 
-    The level is the workload's nominal selectivity (its file name), which is
-    what the queries were generated to hit; the measured selectivity of every
-    query lies within 2 % of it by construction."""
+    The level is the workload's nominal selectivity from its file name. Every
+    query's measured selectivity is within 2 % of it."""
     path = os.path.join(result_dir, QUERIES_CSV)
     if not os.path.exists(path):
         raise SystemExit(f"{path} not found; run summarize_key_correlation.py "
@@ -103,22 +77,15 @@ def load_levels(result_dir):
 
 def level_stat(levels, stat):
     """[(level selectivity, statistic of latency ms)] in ascending selectivity.
-
-    The mean, not the paper's usual median, is the statistic that makes this
-    figure read: a global-bins query costs the bins its window touches, an
-    integer whose expectation is 1 + sigma/sigma_bin for a randomly placed
-    window, so the mean is one bin's cost plus the window's -- a smooth
-    curve that is twice BitLSM at the dotted line. The median of that integer
-    jumps from one bin's cost to two where the straddling probability passes
-    one half (about half a bin, left of the line), which is true but needs a
-    paragraph to explain."""
+    The default is the mean. A global-bins query costs an integer number of
+    bins, so the median jumps by a bin while the mean is smooth in sigma."""
     agg = statistics.mean if stat == "mean" else statistics.median
     return [(s, agg(lat)) for s, lat in sorted(levels.items())]
 
 
 def plot(levels, stat, out_path):
     box_w = FIG_W * (RIGHT - LEFT)
-    box_h = box_w * PANEL_BOX_ASPECT + 0.01   # a hair of slack, never less
+    box_h = box_w * PANEL_BOX_ASPECT + 0.01   # slack
     above, below = LEGEND_H, TICKS_H + XLABEL_H
     fig_h = above + box_h + below
     fig, ax = plt.subplots(figsize=(FIG_W, fig_h))
@@ -137,8 +104,6 @@ def plot(levels, stat, out_path):
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlim(SEL_MIN, SEL_MAX)
-    # Selectivity reads as powers of ten (the paper's sigma notation);
-    # latency as plain milliseconds.
     ax.xaxis.set_major_formatter(mticker.LogFormatterMathtext())
     ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{v:g}"))
     ax.xaxis.set_minor_formatter(mticker.NullFormatter())
@@ -148,7 +113,7 @@ def plot(levels, stat, out_path):
     ax.set_box_aspect(PANEL_BOX_ASPECT)
     ax.grid(False)
 
-    # Legend in the paper's method order, independent of the draw order.
+    # Legend in METHODS order.
     by_label = dict(zip(*reversed(ax.get_legend_handles_labels())))
     labels = [label for _, label, _, _, _ in METHODS if label in by_label]
     fig.legend([by_label[l] for l in labels], labels, loc="upper center",

@@ -1,14 +1,9 @@
 #pragma once
-// Conjunction planning for the SAI baseline.
-// ExtractFacts: single-condition flat-AND clauses only (fairness rule, design §7);
-// same fact-building shape as the embedded baseline's SelectCandidateBlocks
-// (src/bindings/embedded/embedded_table_iterator.cpp:55-136), with range
-// tightening on repeated bounds.
-// ChooseTopK corresponds to Cassandra's KeyRangeIntersectionIterator.Builder
-// .buildIterator (iterators/KeyRangeIntersectionIterator.java:290-315): sort
-// ascending by estimated count, keep the `limit` most selective; limit<=0 or
-// limit>=n keeps all. Default limit 2 = cassandra.sai.intersection_clause_limit
-// (config/CassandraRelevantProperties.java:489).
+// Conjunction planning for the SAI baseline. ExtractFacts takes index facts
+// from single-condition AND clauses only and tightens repeated range bounds.
+// ChooseTopK mirrors Cassandra's KeyRangeIntersectionIterator.Builder: sort
+// ascending by estimated count, keep the `limit` most selective. limit <= 0 or
+// >= n keeps all. The default limit 2 is cassandra.sai.intersection_clause_limit.
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -30,7 +25,7 @@ struct SAIFact {
 
 struct SAIPlan {
   std::vector<SAIFact> chosen;  // facts used for index intersection (<= limit)
-  bool full_scan = false;       // no usable facts -> embedded-style scan of all blocks
+  bool full_scan = false;       // no usable facts, scan all blocks
 };
 
 std::vector<SAIFact> ExtractFacts(const bit_lsm::BitLSMQuery& q,

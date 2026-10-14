@@ -1,11 +1,7 @@
-// Offline SABI inspector: reports, per SST and per indexed attribute, the bin
-// count the builder actually produced, the bytes its bitmaps occupy, the
-// Roaring container mix, and how evenly rows fall across bins.
-//
-// Nominal bin budgets (1/rho) and realised ones diverge whenever an attribute
-// runs out of distinct values before the budget is spent, and the surplus is
-// redistributed. This tool measures that divergence directly from a built DB;
-// it opens SSTs read-only through the table cache and never writes.
+// Offline SABI inspector. Per SST and per indexed attribute: the bin count the
+// builder produced, bitmap bytes, Roaring container mix, and how evenly rows
+// fall across bins. Realised bins differ from 1/rho when an attribute has
+// fewer distinct values. Opens SSTs read-only through the table cache.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -21,8 +17,7 @@
 #include <roaring/roaring.h>
 
 #define TEST_CACHE_LINE_SIZE \
-  64  // matches sai_table_iterator.cpp / sabi_table_iterator.cpp: suppresses
-      // a RocksDB-internal static_assert whose TOSTRING is unavailable here
+  64  // suppresses a RocksDB-internal static_assert
 
 #include "bit_lsm.h"
 #include "bit_lsm_iterator.h"
@@ -40,10 +35,8 @@ namespace {
 
 struct AttrStats {
   uint32_t bins = 0;
-  // Bins holding no row. A threshold repeated on a heavy value produces one,
-  // so this counts budget the binning policy asked for and cannot use --
-  // separately from cv, which only says whether the bins that do hold rows
-  // hold similar numbers of them.
+  // Bins holding no row, a threshold repeated on a heavy value. Budget the
+  // policy asked for and cannot use.
   uint32_t empty_bins = 0;
   uint64_t bytes = 0;
   uint64_t rows = 0;
@@ -51,11 +44,10 @@ struct AttrStats {
   uint32_t n_bitset = 0;
   uint32_t n_run = 0;
   double mean = 0;
-  double cv = 0;  // std / mean over per-bin row counts; 0 when bins < 2
+  double cv = 0;  // std / mean over per-bin row counts, 0 when bins < 2
 };
 
-// Per-bin row counts drive both the mean and the coefficient of variation,
-// which is what "approximately equi-depth" has to be judged on.
+// Mean and coefficient of variation of per-bin row counts.
 void Summarize(const std::vector<uint64_t>& counts, AttrStats* out) {
   if (counts.empty()) return;
   double sum = 0;
@@ -102,8 +94,7 @@ int main(int argc, char* argv[]) {
   const double rho = result["rho"].as<double>();
   const int files_per_level = result["files_per_level"].as<int>();
 
-  // Attribute names, in the same order the DB was built with, so the output
-  // labels match the experiment's --indexed_attrs.
+  // Attribute names in build order, matching --indexed_attrs.
   auto col_map = honk::BuildColumnIndexMap();
   std::vector<uint32_t> indexed;
   std::vector<std::string> attr_names;
@@ -122,8 +113,8 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  // Open exactly as BitLSMBinding does: the table cache keeps whichever reader
-  // the first opener creates, so the I/O regime has to match the experiments'.
+  // Same open options as BitLSMBinding. The table cache keeps the first
+  // opener's reader.
   rocksdb::Options rocksdb_options;
   rocksdb_options.create_if_missing = false;
   experiment::ApplyRocksdbCommonOptions(rocksdb_options);
@@ -199,11 +190,8 @@ int main(int argc, char* argv[]) {
         Summarize(counts, &st);
         offset += bins;
 
-        // --bins_for: the per-bin view the CSV cannot carry. A kRange policy
-        // is now a BytesList in SABI's memcmp domain, and a numeric attr's
-        // boundary is its okey in 8-byte big-endian form -- decode it back to
-        // show the bin edges, and show which bin a probe value lands in, which
-        // is what decides whether a range predicate can skip a bin.
+        // --bins_for, per-bin view. kRange boundaries are okeys in 8-byte
+        // big-endian memcmp form. Decode them to show bin edges and probe hits.
         if (!bins_for.empty() && a < attr_names.size() &&
             attr_names[a] == bins_for &&
             roles[a] == bit_lsm::IndexType::kRange) {

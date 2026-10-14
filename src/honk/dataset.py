@@ -10,7 +10,7 @@ from .schema import Column
 
 
 class DatasetCursor:
-    """Loads Parquet/CSV files and provides sequential row consumption."""
+    """Parquet/CSV loader with a sequential row cursor."""
 
     def __init__(self, file_paths: list[str], columns: list[Column] | None = None,
                  shuffle: bool = False, seed: int = 42):
@@ -26,9 +26,8 @@ class DatasetCursor:
 
         self._df = pd.concat(dfs, ignore_index=True)
 
-        # Seeded shuffle: decouple insertion (consume) order from the PK so the
-        # LSM sees random writes regardless of pk_mode. Note: sample(frac=1)
-        # copies the frame (~2x peak memory); acceptable for offline generation.
+        # Seeded shuffle decouples insertion order from the PK. sample(frac=1)
+        # copies the frame (about 2x peak memory).
         if shuffle:
             self._df = (
                 self._df.sample(frac=1, random_state=seed)
@@ -57,7 +56,7 @@ class DatasetCursor:
 
     @property
     def dataframe(self) -> pd.DataFrame:
-        """Full dataframe (for distribution learning)."""
+        """Full dataframe."""
         return self._df
 
     def consume(self, n: int) -> pd.DataFrame:

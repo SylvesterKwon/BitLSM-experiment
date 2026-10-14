@@ -1,46 +1,30 @@
-"""Workload interface for the myrocks_optimizer experiment family.
+"""Workload interface for the myrocks_integration_test experiments.
 
 A workload = {schema DDL, data source, query set, index layouts}, versioned
-as one unit. Adding a new benchmark set = one subclass + vendored queries
-+ an exp_set entry (harness plan D5). Procurement rules: generated sets pin
-their generator (submodule + params); frozen sets pin a checksum MANIFEST.
+as one unit. A new benchmark set is one subclass + vendored queries + an
+exp_set entry. Generated sets pin their generator (submodule + params).
+Frozen sets pin a checksum MANIFEST.
 """
 
 ENGINE_CLAUSE = {
     "innodb": "InnoDB",
     "myrocks": "ROCKSDB",
-    "bitlsm": "ROCKSDB",  # same SE; differs by index layout (bi indexes)
+    "bitlsm": "ROCKSDB",  # same SE, differs by index layout
 }
 
-# Secondary keys go to their own CF on the RocksDB engines; InnoDB has no CFs
-# and its DDL is unaffected. The BitLSM estimator normalizes selectivity by the
-# key count of the CF hosting the table's rows, while the optimizer multiplies
-# that back out by the server's logical row count -- so every SK entry sharing
-# that CF diluted the row estimate by exactly (CF keys / table rows). Measured
-# 2026-07-31: 0/1/3/7 SKs gave 1.00/2.00/4.00/8.00x under-estimation, and SSB
-# sk_bi_v1's q-error median was 1878 against bi_v1's 1.08. Splitting the SKs
-# out leaves the data CF holding rows only, which is the condition the
-# estimator assumes. Applied to every SK-bearing rocksdb layout, not just the
-# bi ones, so index placement stays one less difference between the cells.
-# The block cache is a single DB-wide object shared by all CFs, so the D7
-# unified cache budget is unaffected; only the extra memtable is new.
+# Secondary keys get their own CF on the RocksDB engines. The BitLSM
+# estimator normalizes selectivity by the key count of the CF holding the
+# rows. SK entries there would dilute the estimate. The block cache is shared
+# across CFs.
 SK_CF = "sk_cf"
 SK_CF_COMMENT = f" COMMENT 'cfname={SK_CF}'"
 
 
 def derive_range_columns(queries: dict, filter_columns) -> set:
-    """Filter columns some query compares with a non-equality operator.
-
-    A BITLSM key part is kEquality by default on a binary column, which serves
-    `=` and cannot express a range: the predicate is dropped and that column
-    stops pruning. Declaring the key part ORDERED fixes it, but only the
-    workload's own queries say which columns need it -- so the declaration is
-    checked against them rather than trusted. A hand-kept list that drifts
-    would not fail; it would quietly measure a worse BitLSM.
-
-    Numeric columns are kRange already, so a range on one needs no declaration;
-    the caller filters by type.
-    """
+    """Filter columns some query compares with a non-equality operator. A BITLSM
+    key part on a binary column is kEquality by default and cannot express a
+    range. Such columns must be declared ORDERED. Numeric columns are kRange
+    already."""
     import re
     found = set()
     for sql in queries.values():
@@ -58,12 +42,9 @@ def derive_range_columns(queries: dict, filter_columns) -> set:
 
 def check_range_columns(declared: set, queries: dict, filter_columns,
                         binary_columns, where: str) -> None:
-    """Fail loudly when the declared ORDERED set and the queries disagree.
-
-    Both directions matter. A binary column that takes a range but is not
-    declared silently loses its pruning; a column declared without needing it
-    silently changes that column's bin layout for nothing, which moves numbers
-    with no reason a reader could find."""
+    """Raise when the declared ORDERED set and the queries disagree. An
+    undeclared range column loses its pruning. A needless declaration changes
+    that column's bin layout."""
     needed = {c for c in derive_range_columns(queries, filter_columns)
               if c in binary_columns}
     if declared != needed:
@@ -74,11 +55,11 @@ def check_range_columns(declared: set, queries: dict, filter_columns,
 
 
 class Workload:
-    name = None  # e.g. "job"
+    name = None  # e.g. "ssbflat_sf1"
 
     def verify_data(self):
         """Verify data files against the pinned MANIFEST. Hard-fail on
-        mismatch — never silently re-download or load unverified data."""
+        mismatch. Never re-download or load unverified data."""
         raise NotImplementedError
 
     def tables(self) -> list:
@@ -87,9 +68,8 @@ class Workload:
 
     def create_table_sql(self, table: str, engine: str,
                          index_layout: str) -> str:
-        """CREATE TABLE with engine clause and ALL indexes of the layout
-        declared inline (BITLSM_INDEX only supports CREATE TABLE syntax, and
-        one symmetric code path keeps identities comparable)."""
+        """CREATE TABLE with engine clause and all indexes of the layout
+        declared inline. BITLSM_INDEX only supports CREATE TABLE syntax."""
         raise NotImplementedError
 
     def load_sql(self, table: str, csv_path: str) -> str:
@@ -97,48 +77,42 @@ class Workload:
         raise NotImplementedError
 
     def bi_tables(self, index_layout: str) -> set:
-        """Tables carrying a BITLSM_INDEX under this layout (these skip
-        rocksdb_bulk_load so bitmap build goes through the memtable path)."""
+        """Tables carrying a BITLSM_INDEX under this layout. These skip
+        rocksdb_bulk_load: the bitmap is built on the memtable path."""
         return set()
 
     def secondary_indexes(self, index_layout: str) -> dict:
         """{table: [secondary index names]} under this layout, PK excluded.
-        Drives plan-hint resolution (fullscan ignores all of them,
-        index_merge needs >=2 mergeable ones); {} = PK-only layout, where
-        only unhinted plans are valid."""
+        Drives plan-hint resolution. {} = PK-only layout. Only unhinted plans
+        bind there."""
         return {}
 
     def data_file(self, table: str) -> str:
         raise NotImplementedError
 
     def insert_columns(self) -> list:
-        """Column names for the row-by-row INSERT of the write axis
-        (ingest_run.py). Order must match parse_row()'s tuple."""
+        """Column names for the row-by-row INSERT in ingest_run.py. Order must
+        match parse_row()'s tuple."""
         raise NotImplementedError
 
     def parse_row(self, line: bytes) -> tuple:
-        """One line of data_file() (BYTES, read binary) -> a value tuple for
-        insert_columns(). Values stay bytes so the client sends them without
-        charset conversion, matching load_sql's byte-for-byte passthrough.
-        Owns the source dialect (delimiter, NULL token)."""
+        """One line of data_file(), as bytes -> a value tuple for
+        insert_columns(). Values stay bytes: the client sends them without
+        charset conversion. Owns the delimiter and NULL token."""
         raise NotImplementedError
 
     def total_rows(self) -> int:
-        """Row count of the data source (for `rows: "all"`)."""
+        """Row count of the data source. Used by `rows: "all"`."""
         raise NotImplementedError
 
     def histogram_columns(self) -> list:
-        """Columns for ANALYZE .. UPDATE HISTOGRAM (engine_params
-        {"hist": ...} identities). [] = workload defines no histogram set."""
+        """Columns for ANALYZE .. UPDATE HISTOGRAM under engine_params
+        {"hist": ...}. [] = no histogram set."""
         return []
 
     def composite_index_for(self, query_id: str) -> str:
-        """The composite_v1 index this query template was designed around,
-        or None when the query has no sargable predicate to index.
-
-        Drives plan=force_composite. Without it the composite cell measures
-        whatever the optimizer's stats happen to pick, which is not the
-        per-template upper bound the layout exists to represent."""
+        """The composite_v1 index designed for this query template, or None
+        when the query has no sargable predicate. Drives plan=force_composite."""
         return None
 
     def queries(self) -> dict:
@@ -147,8 +121,8 @@ class Workload:
 
     def identity(self, engine: str, index_layout: str,
                  engine_params: dict = None) -> str:
-        """Deterministic DB identity -> datadir name (harness plan D2).
-        engine_params (e.g. future BitLSM rho) fork the identity."""
+        """Deterministic DB identity -> datadir name. engine_params fork the
+        identity."""
         parts = [self.name, index_layout, engine]
         for k in sorted(engine_params or {}):
             parts.append(f"{k}{engine_params[k]}")

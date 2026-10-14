@@ -65,9 +65,9 @@ inline string schema_stem(const string& path) {
   return (dot == string::npos) ? fname : fname.substr(0, dot);
 }
 
-// selectivity drives both continuous (range width) and categorical (number of
-// OR'd values). For categorical attr with cardinality C, picks
-// K = max(1, round(selectivity * C)) distinct values as an OR clause.
+// selectivity sets the range width for continuous attrs, half-open
+// [lo, lo + width), and for a categorical attr of cardinality C the
+// K = max(1, round(selectivity * C)) distinct values OR'd in one clause.
 inline BitLSMQuery build_read_query(const Schema& schema,
                                     const vector<uint32_t>& query_indices,
                                     double selectivity) {
@@ -170,8 +170,7 @@ class BenchmarkExperiment {
       binding_->Close();
 
       if (!sr.ok) {
-        // The scan stopped on an error; `matched` is a partial count. Fail
-        // the run instead of printing a RESULT line the sweep would record.
+        // `matched` is partial after a failed scan.
         cerr << "ERROR: scan stopped on an error; result discarded\n";
         return 1;
       }
@@ -185,9 +184,8 @@ class BenchmarkExperiment {
         cout << "WA_RESULT:" << user_bytes << "," << ws.flush_bytes << ","
              << ws.compact_bytes << "\n";
       } else {
-        // Drain ingestion-induced background work so the reported totals
-        // (time, DB size) cover the full cost of the ingest, not just the
-        // Put loop. GetWriteStats() above already drains in wa_mode.
+        // Drain background work so totals cover the full ingest. GetWriteStats()
+        // already drains in wa_mode.
         auto drain_start = std::chrono::high_resolution_clock::now();
         binding_->WaitForQuiescence();
         auto drain_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -205,8 +203,8 @@ class BenchmarkExperiment {
  private:
   std::unique_ptr<experiment::Binding> binding_;
 
-  // Mirrors EncodeValue size formula in third_party/BitLSM/.../bit_lsm_utils.h.
-  // Header layout: attr_cnt + (attr_cnt offsets) + payload_offset, all uint32_t.
+  // Size of bit_lsm::EncodeValue's output: a header of attr_cnt, attr_cnt
+  // offsets and payload_offset, all uint32_t, then the attrs and payload.
   static inline uint64_t ComputeEncodedSize(
       const bit_lsm::BitLSMOptions& opts, const vector<Attr>& attrs,
       size_t payload_size) {

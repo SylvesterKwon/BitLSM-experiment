@@ -1,20 +1,12 @@
-"""Perf-mode cell driver (harness plan D3 perf-mode, D4, D7).
+"""Perf-mode cell driver.
 
-One perf cell = (engine, index_layout, query_id, plan) measured on a
-freshly booted server: execution 0 is the cold run (the runner restarts
-the server per cell, which empties the engine cache — with D7 direct I/O
-that is what makes it cold), followed by K warm repetitions on the same
-connection. Counters are GLOBAL-status snapshot deltas around each
-execution (valid because the server is quiescent — nothing else runs).
-Wallclock is client-side around execute+fetchall.
-
-The plan-sanity contract (H2c) carries over: every row records
-chosen_access/chosen_key, taken from EXPLAIN run AFTER the timed
-executions so the cold run stays pristine. Result rows are fingerprinted
-(md5 over sorted row reprs — order-independent) so cross-engine result
-equality is checkable by the runner: this extends the H2 COUNT gate to
-full result sets. A fingerprint change BETWEEN repetitions of the same
-cell is a hard error.
+One cell = (engine, index_layout, query_id, plan) on a freshly booted server.
+Execution 0 is the cold run, then K warm repetitions on one connection. The
+per-cell restart plus direct I/O empties every cache. Counters are
+global-status deltas per execution. Nothing else runs on the server.
+Wallclock is client-side around execute+fetchall. EXPLAIN runs after the
+timed executions. Results are fingerprinted (md5 over sorted row reprs) for
+cross-engine equality. A change between repetitions is an error.
 """
 
 import hashlib
@@ -25,8 +17,8 @@ import time
 from .driver import (_walk_tables, inject_select_hint, inject_table_hint,
                      resolve_plan)
 
-# First-class CSV counters (cold-run deltas; engine-inapplicable ones stay
-# empty). Everything else lands in the per-cell sidecar JSON.
+# CSV counters, cold-run deltas. Engine-inapplicable ones stay empty. The
+# rest goes to the per-cell sidecar JSON.
 KEY_COUNTERS = [
     "handler_read_key", "handler_read_next", "handler_read_rnd_next",
     "rocksdb_rows_read", "rocksdb_number_multiget_keys_read",
@@ -51,10 +43,9 @@ def _status_snapshot(cur) -> dict:
 
 
 def _norm_cell(v):
-    """Floats to 12 significant digits before fingerprinting: AVG/SUM over
-    DOUBLE is summation-order dependent, so bit-exact digests would falsely
-    differ across access paths (registry: fingerprint-float-12g). Exact
-    types (int/Decimal/str/bytes/None) pass through untouched."""
+    """Floats to 12 significant digits before fingerprinting. AVG/SUM over
+    DOUBLE varies with the access path's summation order. Other types pass
+    through."""
     return f"{v:.12g}" if isinstance(v, float) else v
 
 
@@ -68,9 +59,8 @@ def _fingerprint(rows) -> str:
 def run_perf_cell(server, database: str, query_id: str, sql: str, plan: str,
                   secondary_indexes=None, session_vars=None, warm_reps=5,
                   sidecar_path=None, force_index=None) -> dict:
-    """Measure one perf cell; returns a flat dict (one CSV row). The caller
-    owns the cold protocol (fresh server per cell); execution 0 here is
-    that cold run."""
+    """Measure one perf cell. Returns a flat dict, one CSV row. The caller
+    boots a fresh server per cell. Execution 0 here is the cold run."""
     table_hints, select_hints = resolve_plan(plan, secondary_indexes,
                                              force_index)
     q = sql
@@ -106,7 +96,7 @@ def run_perf_cell(server, database: str, query_id: str, sql: str, plan: str,
             execs.append({"ms": round(ms, 1), "rows": len(rows),
                           "delta": delta})
 
-        # plan sanity AFTER the timed runs (cold run stays pristine)
+        # EXPLAIN after the timed runs: it would warm the cold run.
         cur.execute("EXPLAIN FORMAT=JSON " + q)
         explain = json.loads(cur.fetchone()[0])
         tables = []

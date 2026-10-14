@@ -1,10 +1,8 @@
 #pragma once
-// UDI factory that builds SSTs with GlobalSABIBuilder and reads them with the
-// core SABIReader.
-//
-// Name() is "SABIFactory" on purpose: RocksDB stores the index block under
-// "rocksdb.user_defined_index." + Name() and looks it up by the opening
-// factory's name, so SSTs written here open unchanged under bit_lsm::BitLSM.
+// UDI factory for BitLSM-Global. Builds SSTs with GlobalSABIBuilder, reads
+// them with the core SABIReader. Name() is "SABIFactory". RocksDB keys the
+// index block by factory name, so SSTs written here open under
+// bit_lsm::BitLSM.
 #include <memory>
 
 #include "bin_policy.h"
@@ -31,8 +29,7 @@ class GlobalSABIFactory : public rocksdb::UserDefinedIndexFactory {
   bit_lsm::BitLSMOptions options_;
   bit_lsm::SABISchema schema_;
   std::shared_ptr<const BinPolicy> policy_;
-  // Reader-only core factory: flush and compaction open their input SSTs, and
-  // those readers must be exactly the core's.
+  // Readers only. Flush and compaction open input SSTs with the core's reader.
   bit_lsm::SABIFactory reader_factory_;
 };
 

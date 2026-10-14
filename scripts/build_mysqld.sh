@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build mysqld from the third_party/BitLSM-mysql-5.6 submodule.
+# Build mysqld from the third_party/BitLSM-mysql submodule.
 #
 # Usage: scripts/build_mysqld.sh <debug|release> [--reconfigure]
 #
@@ -12,8 +12,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_DIR="$REPO_ROOT/third_party/BitLSM-mysql-5.6"
-BOOST_DIR="${MYSQL_BOOST_DIR:-$HOME/Repositories/.mysql-boost}"
+SRC_DIR="$REPO_ROOT/third_party/BitLSM-mysql"
+BOOST_DIR="${MYSQL_BOOST_DIR:-$REPO_ROOT/build-mysql/boost}"
 
 BUILD_KIND="${1:-}"
 case "$BUILD_KIND" in
@@ -25,7 +25,7 @@ BUILD_DIR="$REPO_ROOT/build-mysql/$BUILD_KIND"
 
 if [[ ! -f "$SRC_DIR/CMakeLists.txt" ]]; then
   echo "error: submodule not checked out: $SRC_DIR" >&2
-  echo "run: git submodule update --init third_party/BitLSM-mysql-5.6" >&2
+  echo "run: git submodule update --init third_party/BitLSM-mysql" >&2
   exit 1
 fi
 # mysql's cmake needs the RocksDB source tree nested two submodule levels deep:
@@ -71,7 +71,7 @@ fi
 
 ninja -C "$BUILD_DIR" mysqld mysql
 
-# Provenance stamp: consumed by the harness for per-run metadata (D1).
+# Provenance stamp, read by the harness for per-run metadata.
 cat > "$BUILD_DIR/build-info.txt" <<EOF
 build_kind=$BUILD_KIND
 cmake_build_type=$CMAKE_BUILD_TYPE

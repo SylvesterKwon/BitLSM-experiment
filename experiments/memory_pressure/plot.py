@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Plot median query latency vs block-cache budget for memory_pressure.
 
-One subplot per k (# query attributes); x = block_cache budget (MB, log scale),
-y = median query latency (ms). One line per method. Reads the per-budget subdirs
-(mb8192/, mb4096/, ..., default/) the runner writes.
+One subplot per k (number of query attributes), one line per method. x is the
+block-cache budget in MB (log scale). Reads the per-budget subdirs (mb8192/,
+..., default/) the runner writes.
 
 Usage:
     python3 experiments/memory_pressure/plot.py <result_dir>
@@ -18,14 +18,11 @@ import re
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Height/width of one panel's plot box. Measured from nyc_taxi_seq_read's
-# 4x4 grid, whose panels come out 1.294 x 0.909 in.
+# Height/width of one panel's plot box.
 PANEL_BOX_ASPECT = 0.702
 
 plt.rcParams.update({
     "font.size": 6,
-    # Ticks point into the axes, short and hairline-thin, matching
-    # seq_write_wa/plot.py.
     "xtick.direction": "in", "ytick.direction": "in",
     "xtick.major.size": 2, "ytick.major.size": 2,
     "xtick.minor.size": 1, "ytick.minor.size": 1,
@@ -33,17 +30,9 @@ plt.rcParams.update({
     "xtick.minor.width": 0.3, "ytick.minor.width": 0.3,
 })
 
-# Fixed order + labels (paper convention: Lazy/Composite/Eager, strategy in
-# parens, BitLSM by rho desc). Extends nyc_taxi_seq_read/plot.py with si-eager,
-# embedded-postings, and rho0.01.
-#
-# The formal full-baseline sweep (exp_set/sel0.00001.json) runs
-# bitlsm/embedded-postings/embedded with --index_mode ondemand; honk_player's ParamSuffix()
-# appends "_ondemand" to those CSV names (si-ck/si-lu never carry it — they
-# have no --index_mode flag). The "_ondemand" entries below are additive:
-# resident-mode keys (bitlsm_rho0.01, embedded-postings_il2, embedded_bloom_bits10) are kept
-# for old result dirs and never appear in the same result dir as their
-# ondemand counterparts.
+# Fixed legend order and labels. honk_player appends "_ondemand" to the CSV
+# name of a method run with --index_mode ondemand. A result dir holds either
+# the resident or the ondemand key for a method.
 METHOD_ORDER = [
     "no-index",
     "si-lu_strategy_pf",
@@ -95,10 +84,7 @@ METHOD_COLORS = {
     "bitlsm_rho0.001": "#E04040",
     "bitlsm_rho0.001_ondemand": "#E04040",
 }
-# Intersection strategy dashed to separate from post-filtering of same color.
-# embedded-postings_il2_ondemand (Cassandra default) is dashed to separate it from
-# embedded-postings_il0_ondemand (the fair, unlimited-intersection comparison) at the same
-# blue hue.
+# Dashed marks the second variant of a same-coloured pair.
 METHOD_LINESTYLE = {
     "si-ck_strategy_im": "--",
     "si-lu_strategy_im": "--",
@@ -115,24 +101,14 @@ FILE_PATTERN = re.compile(
 def budget_tick_labels(budgets):
     """Label every other budget, blanking the rest.
 
-    All six ticks stay drawn, so the reader still sees where the measurements
-    are, but four-digit MB values every 1.4 in of panel crowd into each other.
-    Counted from the largest budget, which the reversed axis puts on the left,
-    so the axis starts on a labelled tick.
+    Counted from the largest budget so the axis starts on a labelled tick.
     """
     last = len(budgets) - 1
     return [str(b) if (last - i) % 2 == 0 else "" for i, b in enumerate(budgets)]
 
 
 def median_latency_ms(path):
-    """Median per-query latency, the statistic the query section reports.
-
-    A boxplot's centre line is a median, so the unbounded anchor here lands on
-    the same value the query section shows for the same configuration, which
-    is what ties the two together. It also keeps each run's cold first queries
-    from setting the number. Sums cannot be re-medianed afterwards, so this
-    reads the per-query rows.
-    """
+    """Median per-query latency in ms."""
     times = []
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
@@ -141,13 +117,9 @@ def median_latency_ms(path):
 
 
 def index_read_mb_per_query(path):
-    """Index bytes read from the device, per query.
+    """Mean index MB read from the device per query.
 
-    The run total divided by its query count, not a median: these bytes are a
-    cost that accumulates, and the per-query volume falls across a run as the
-    cache warms, so the middle query is not a representative one. Dividing
-    also keeps the axis in MB, where "this query touched 380 MB of index"
-    reads as a property of the workload rather than a suspicious total.
+    A mean because per-query volume falls as the cache warms.
     """
     vals = []
     with open(path, newline="") as f:
@@ -158,14 +130,7 @@ def index_read_mb_per_query(path):
 
 
 def data_read_mb_per_query(path):
-    """Data-block bytes read per query: everything read that was not index.
-
-    disk_read_mb is the process's whole read volume, so subtracting the index
-    share leaves the candidate rows the query actually fetched -- the other
-    half of the cost, and the control that says the latency gap is an index
-    effect rather than a difference in how many rows each engine touches.
-    Averaged per query for the same reason as the index figure.
-    """
+    """Mean data-block MB read per query, disk_read_mb minus idx_read_mb."""
     vals = []
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
@@ -175,12 +140,9 @@ def data_read_mb_per_query(path):
 
 
 def cpu_ms_per_query(path):
-    """Process CPU time per query, user plus system.
+    """Mean process CPU time per query in ms, user plus system.
 
-    Read beside the latency panel: what the two do not share is time spent
-    waiting on the device, so where the curves track each other the difference
-    between methods is computation, not I/O. Absent from runs made before the
-    instrumentation existed, in which case the panel is simply not drawn.
+    None when the CSV lacks the CPU columns.
     """
     vals = []
     with open(path, newline="") as f:
@@ -192,11 +154,7 @@ def cpu_ms_per_query(path):
 
 
 def peak_rss_gb(path):
-    """Highest peak RSS the run reached, in GB.
-
-    The budget caps the block cache, not the process, so this is what shows
-    whether a nominal budget actually bounds resident memory.
-    """
+    """Highest peak RSS of the run, in GB."""
     peaks = []
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
@@ -206,9 +164,9 @@ def peak_rss_gb(path):
 
 
 def load_result_dir(result_dir):
-    """Return ({k: {method: {budget_mb: median_latency_ms}}}, same shape for RSS and reads).
+    """Return (latency, rss, idx, dat, cpu), each {k: {method: {budget_mb: value}}}.
 
-    budget_mb is an int; the 'default' subdir maps to 0.
+    budget_mb is an int. The 'default' subdir maps to 0.
     """
     data = {}
     rss = {}
@@ -248,30 +206,15 @@ def load_result_dir(result_dir):
     return data, rss, idx, dat, cpu
 
 
-# The three figures stack as (a) latency, (b) index reads, (c) data reads, so
-# each piece of shared furniture is drawn once: column titles and the legend on
-# the top panel, the x label on the bottom one. Panel geometry is pinned rather
-# than left to tight_layout, because the y labels differ in length and a
-# per-figure layout would misalign the columns once they are stacked.
-# Left is sized so the y label starts as far from the edge as the last
-# panel ends from the other one; anything larger just shifts the figure
-# right inside its column.
+# The figures stack as (a) latency, (b) index reads, (c) data reads. Column
+# titles and legend go on the top panel, the x label on the bottom one. Panel
+# geometry is fixed so the columns stay aligned once stacked.
 LEFT, RIGHT, WSPACE = 0.061, 0.995, 0.11
-# Each row is exactly as tall as it needs to be: the panel box, plus only the
-# furniture that row carries. Two constraints make this fiddly enough to be
-# worth computing rather than eyeballing.
-#
-# The axes area must equal the box. Leaving it taller does not enlarge the box
-# (the aspect is pinned) -- it pads above and below, and that padding is the
-# gap that appears under a stacked row. Leaving it shorter is worse: the box
-# shrinks to fit, and because the aspect holds it narrows too, so the stacked
-# columns stop lining up.
-#
-# And a rotated y label is centred on the box while being longer than it
-# (1.05-1.16 in against a 0.92 in box), so each row needs roughly an eighth of
-# an inch of figure above and below the box or the label is clipped.
+# Each row is the panel box plus the margins it carries. The axes area must
+# equal the box or the fixed aspect resizes it. The rotated y label is longer
+# than the box and needs YLABEL_OVERHANG above and below.
 FIG_W = 7.0            # two-column figure width in inches
-TICKS_H = 0.14         # x tick labels under the box (also clears the y label)
+TICKS_H = 0.14         # x tick labels under the box
 YLABEL_OVERHANG = 0.13  # half the amount a rotated y label exceeds the box
 LEGEND_H = 0.28        # legend strip above
 TITLES_H = 0.13        # "c = N" column titles
@@ -290,12 +233,10 @@ ROLE_FURNITURE = {
 def row_layout(role, ncols):
     """(figure height in inches, bottom, top) for one row of panels.
 
-    The box height follows from the width the columns get, so it is derived
-    here rather than fixed: change WSPACE or the column count and the rows
-    still come out the same height as their boxes.
+    Box height is derived from the column width.
     """
     box_w = FIG_W * (RIGHT - LEFT) / (ncols + (ncols - 1) * WSPACE)
-    box_h = box_w * PANEL_BOX_ASPECT + 0.01  # a hair of slack, never less
+    box_h = box_w * PANEL_BOX_ASPECT + 0.01  # slack
     above, below = ROLE_FURNITURE[role]
     h = box_h + above + below
     return h, below / h, 1.0 - above / h
@@ -305,9 +246,8 @@ def draw_panels(series_by_k, ylabel, out_name, output_dir, role="solo",
                 reference_line=False):
     """One row of per-c panels sharing a y axis.
 
-    `role` says which shared furniture this figure carries when the three are
-    stacked in the paper: "top" keeps the column titles and the legend,
-    "bottom" keeps the x label, "middle" keeps neither, "solo" keeps all.
+    `role` picks the margins for stacking: "top" keeps column titles and
+    legend, "bottom" the x label, "middle" neither, "solo" all.
     """
     all_ks = sorted(series_by_k)
     if not all_ks:
@@ -342,20 +282,16 @@ def draw_panels(series_by_k, ylabel, out_name, output_dir, role="solo",
                     linestyle=METHOD_LINESTYLE.get(method, "-"),
                     label=METHOD_LABELS.get(method, method))
         if reference_line and budgets:
-            # y = budget: a method whose memory the budget really bounds tracks
-            # this line, and on log-log it is straight.
+            # y = budget reference line.
             ax.plot(budgets, [b / 1024.0 for b in budgets],
                     color="#999999", linewidth=0.6, linestyle=":")
         ax.set_xscale("log", base=2)
         ax.set_yscale("log")
-        # Plain MB numbers read faster than 2^n; every other one is labelled so
-        # four-digit values stop colliding on a narrow panel.
+        # MB tick labels, every other one blanked.
         ax.set_xticks(budgets)
         ax.set_xticklabels(budget_tick_labels(budgets))
         ax.tick_params(axis="x", which="minor", length=0)
-        # Largest budget on the left: the section reads left to right as memory
-        # being squeezed, so cost rising to the right is the story, not an
-        # inverted convention for its own sake.
+        # Largest budget on the left.
         ax.invert_xaxis()
         if ci == 0:
             ax.set_ylabel(ylabel)
@@ -365,8 +301,7 @@ def draw_panels(series_by_k, ylabel, out_name, output_dir, role="solo",
         ax.grid(False)
 
     if role in ("bottom", "solo"):
-        # Sits just under the tick labels; the default drops it to the very
-        # bottom of the figure, leaving a visible gap when rows are stacked.
+        # Just under the tick labels. The default y leaves a gap under stacked rows.
         fig.supxlabel("block cache budget (MB)", fontsize=6, y=0.015)
     if role in ("top", "solo"):
         handles, labels = axes[0][0].get_legend_handles_labels()
@@ -396,9 +331,7 @@ def main():
     data, rss, idx, dat, cpu = load_result_dir(args.result_dir)
     draw_panels(data, "Median query latency (ms)",
                 "memory_pressure.pdf", output_dir, role="top")
-    # The paper stacks two rows: the result, then the one quantity a budget
-    # actually changes. Everything else is generated standalone -- kept for the
-    # artifact and for reviewer questions, not for the section.
+    # Latency and index reads stack. The rest stand alone.
     draw_panels(idx, "Mean index read (MB/query)",
                 "memory_pressure_index_reads.pdf", output_dir, role="bottom")
     draw_panels(cpu, "Mean CPU time (ms/query)",

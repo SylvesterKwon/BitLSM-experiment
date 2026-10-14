@@ -1,18 +1,10 @@
-// qui_player: queries-under-concurrent-updates driver.
-//
-// One update thread issues full-record overwrites of existing keys at a fixed
-// rate (open loop, schedule from qui::Pacer), one query thread runs the query
-// set closed-loop (next query as soon as the previous returns), one sampler
-// thread records the LSM's background state. Time-bounded by --duration_s.
-// Everything the update thread needs is parsed before t0, so the measured
-// window contains only Put calls at their scheduled times.
-//
-// Outputs, all under --output_dir with prefix
-// <query stem>_<binding><suffix>_w<rate>:
-//   _query_log.csv  one row per query
-//   _write_log.csv  one row per elapsed second of the update thread
-//   _lsm_log.csv    one row per --sample_interval_s
-//   _meta.json      run parameters, timings, totals, LSM state at t0/T/drain
+// qui_player, queries-under-concurrent-updates driver. One update thread
+// overwrites existing keys open-loop at a fixed rate through qui::Pacer, one
+// query thread runs the query set closed-loop, one sampler records LSM state.
+// The window is --duration_s. All update parsing happens before t0. Outputs
+// under --output_dir, prefix <query stem>_<binding><suffix>_w<rate>:
+// _query_log.csv per query, _write_log.csv per second, _lsm_log.csv,
+// _meta.json.
 #include "binding.h"
 #include "json_record_parser.h"
 #include "qui_pacer.h"
@@ -53,7 +45,7 @@ struct WriteItem {
 struct Config {
   string binding, db_path, query_workload, update_workload, output_dir;
   string indexed_attrs;
-  double update_rate = 0;      // updates per second; 0 = no update thread
+  double update_rate = 0;      // updates per second, 0 = no update thread
   double duration_s = 1800;
   double window_s = 60;        // progress print interval
   double sample_interval_s = 1;
@@ -63,9 +55,7 @@ struct Config {
   string base_workload;        // --verify: the w-trace that built the DB
 };
 
-// Taxi column set remapped to the indexed-attribute space, exactly as
-// honk_player does it, so ParseFilters yields attr_idx values the binding
-// understands.
+// Taxi columns remapped to the indexed-attribute space for ParseFilters.
 struct Columns {
   vector<uint32_t> indexed_indices;
   vector<honk::TaxiColumn> columns;
@@ -147,8 +137,8 @@ static json LsmToJson(const experiment::LsmStats& s) {
               {"compaction_count", s.compaction_count}};
 }
 
-// The query set: r-lines kept as their filter JSON. BitLSMQuery is consumed
-// by Scan(), so each issue re-parses (microseconds) instead of copying.
+// The query set as filter JSON. Each issue re-parses, Scan() consumes its
+// BitLSMQuery.
 static vector<string> LoadQueries(const string& path) {
   vector<string> out;
   honk::TSVReader reader(path);
@@ -163,8 +153,7 @@ static vector<string> LoadQueries(const string& path) {
   return out;
 }
 
-// The first `max_items` w/u lines, parsed into what Put() takes. Same shape
-// as honk_player's --num_threads preload.
+// The first `max_items` w/u lines, parsed into what Put() takes.
 static vector<WriteItem> LoadUpdates(const string& path, uint64_t max_items,
                                      const Columns& cols) {
   vector<WriteItem> items;
@@ -189,7 +178,7 @@ static vector<WriteItem> LoadUpdates(const string& path, uint64_t max_items,
   return items;
 }
 
-// Filters JSON -> query with the oracle hint applied, as honk_player does.
+// Filters JSON -> query with the oracle hint applied.
 static honk::FilterResult MakeQuery(const string& filter_json,
                                     const Columns& cols) {
   auto fr = honk::ParseFilters(filter_json, cols.columns, cols.col_map);
@@ -203,10 +192,9 @@ static honk::FilterResult MakeQuery(const string& filter_json,
   return fr;
 }
 
-// One query (creates and releases a snapshot; on a fresh DB RocksDB then marks
-// bottommost files with live sequence numbers for compaction) followed by a
-// full drain, so that compaction lands before t0 rather than inside the
-// window. Cheap when the base DB was settled once already.
+// One query plus a full drain. Releasing the query's snapshot on a fresh DB
+// makes RocksDB schedule compaction of bottommost files with live sequence
+// numbers. The drain keeps that compaction out of the measured window.
 static json Settle(experiment::Binding* b, const vector<string>& queries,
                    const Columns& cols) {
   auto before = b->SampleLsmStats();
@@ -236,8 +224,8 @@ static json EnvJson() {
   return e;
 }
 
-// Shared between the three threads and main. Counters are relaxed atomics:
-// they are progress indicators, the logs carry the measurements.
+// Shared between the three threads and main. Counters are relaxed atomics,
+// progress indicators only. The logs carry the measurements.
 struct RunState {
   Clock::time_point t0;
   int64_t duration_ns = 0;
@@ -246,7 +234,7 @@ struct RunState {
   atomic<bool> failed{false};
   atomic<uint64_t> issued{0};     // Puts started
   atomic<uint64_t> completed{0};  // queries whose end <= T
-  // --verify (Task 6): newest-wins table of indexed attrs, guarded by mu.
+  // --verify only. Newest-wins table of indexed attrs, guarded by verify_mu.
   mutex verify_mu;
   unordered_map<string, vector<Attr>> truth;
   vector<string> update_log;      // pk per applied update, in issue order
@@ -256,8 +244,8 @@ struct RunState {
 
 static void SleepUntilNs(Clock::time_point t0, int64_t due_ns) {
   auto tp = t0 + chrono::nanoseconds(due_ns);
-  // Coarse sleep, then spin the last stretch: sleep_until alone overshoots by
-  // tens of microseconds, which at high rates is a large share of the period.
+  // Coarse sleep, then spin the last stretch. sleep_until alone overshoots by
+  // tens of microseconds.
   this_thread::sleep_until(tp - chrono::microseconds(200));
   while (Clock::now() < tp) {
   }
@@ -269,10 +257,10 @@ struct WriterTotals {
   bool wrapped = false;
 };
 
-// Open loop: update i is due at Pacer::DueNs(i); if the thread is behind it
-// issues back-to-back without sleeping and never drops. One CSV row per
-// elapsed second, dense (a Put that stalls across seconds yields rows with
-// zero count and a growing backlog).
+// Open loop. Update i is due at Pacer::DueNs(i). A thread that is behind
+// issues back-to-back without sleeping. One CSV row per elapsed second,
+// dense. A Put that stalls across seconds yields rows with zero count and a
+// growing backlog.
 static WriterTotals WriterLoop(experiment::Binding* b,
                                const vector<WriteItem>& items,
                                const qui::Pacer& pacer, RunState& st,
@@ -290,7 +278,7 @@ static WriterTotals WriterLoop(experiment::Binding* b,
   WriterTotals tot;
 
   auto flush_through = [&](int64_t now_ns) {
-    // Emit rows for every whole second that ended before now_ns.
+    // Emit rows for every full second that ended before now_ns.
     int64_t sec = now_ns / 1'000'000'000LL;
     for (; cur_sec < sec; ++cur_sec) {
       int64_t end_ns = (cur_sec + 1) * 1'000'000'000LL;
@@ -348,8 +336,8 @@ struct QueryTotals {
   uint64_t verify_failures = 0;
 };
 
-// Independent predicate evaluation over raw attrs: OR inside a clause, AND
-// across clauses; the drivers only emit string equality and double bounds.
+// Independent predicate evaluation over raw attrs. OR inside a clause, AND
+// across clauses. The drivers only emit string equality and double bounds.
 static bool CondHolds(const bit_lsm::QueryCondition& c, const Attr& a) {
   if (holds_alternative<string>(c.value))
     return c.op == bit_lsm::CompareOp::EQUAL &&
@@ -377,9 +365,9 @@ static bool RowMatches(const bit_lsm::BitLSMQuery& q, const vector<Attr>& row) {
   return true;
 }
 
-// Let U be the keys updated between `applied_before` (read before the scan)
-// and now. Keys outside U have one state at the scan's snapshot and in the
-// table, so their membership is fixed; keys in U may be either version:
+// Let U be the keys updated between `applied_before`, read before the scan,
+// and now. Keys outside U have the same state at the scan's snapshot and in
+// the table. Keys in U may be either version.
 // |truth \ U| <= matched <= |truth \ U| + |U|.
 static bool VerifyOne(const bit_lsm::BitLSMQuery& q, uint64_t applied_before,
                       uint64_t matched, uint64_t seq, RunState& st) {
@@ -399,9 +387,8 @@ static bool VerifyOne(const bit_lsm::BitLSMQuery& q, uint64_t applied_before,
   return true;
 }
 
-// Closed loop over the query set. Each pass is a seeded shuffle (seed + pass),
-// identical across methods, so a 60 s window holds a random mix of the set
-// rather than a fixed slice of it.
+// Closed loop over the query set. Each pass is a shuffle seeded with
+// seed + pass, identical across methods.
 static QueryTotals QueryLoop(experiment::Binding* b, const vector<string>& queries,
                              const Columns& cols, uint64_t seed, RunState& st,
                              ofstream& csv) {
@@ -413,7 +400,7 @@ static QueryTotals QueryLoop(experiment::Binding* b, const vector<string>& queri
   size_t pos = order.size();
   uint64_t pass = 0;
   for (uint64_t seq = 0; !st.stop.load(memory_order_relaxed) && !st.failed.load(); ++seq) {
-    // No query starts at or after T; main's stop flag lags T by its wakeup.
+    // No query starts at or after T. main's stop flag lags T by its wakeup.
     if (ElapsedNs(st.t0) >= st.duration_ns) break;
     if (pos == order.size()) {
       if (seq) ++pass;
@@ -470,8 +457,8 @@ static void WriteLsmRow(ofstream& csv, int64_t t_ms, const experiment::LsmStats&
       << ReadStatusKb("VmRSS") << "\n";
 }
 
-// Fixed-interval samples from t0 until both worker threads have finished
-// (so the tail past T is visible), then one final row.
+// Fixed-interval samples from t0 until both worker threads have finished,
+// then one final row.
 static void SamplerLoop(experiment::Binding* b, double interval_s, RunState& st,
                         ofstream& csv) {
   pthread_setname_np(pthread_self(), "sampler");
@@ -613,8 +600,8 @@ static Config ParseArgs(int argc, char* argv[]) {
   return c;
 }
 
-// --verify: newest-wins table of indexed attrs from the w trace that built
-// the DB. Later updates are applied by the writer under verify_mu.
+// --verify only. Newest-wins table of indexed attrs from the w trace that
+// built the DB. Later updates are applied by the writer under verify_mu.
 static void LoadTruth(const string& base_workload, const Columns& cols,
                       RunState& st) {
   honk::RecordParser parser(cols.indexed_indices);
@@ -672,8 +659,8 @@ int main(int argc, char* argv[]) {
     return 0;
   }
 
-  // Preload: only what this rate can issue in the window (+5 %), so memory
-  // scales with the rate. Wrap-around is reported, never silent.
+  // Preload only what this rate can issue in the window, plus 5 %. Wrap-around
+  // is reported.
   uint64_t want = cfg.update_rate > 0
                       ? static_cast<uint64_t>(ceil(cfg.update_rate * cfg.duration_s * 1.05))
                       : 0;

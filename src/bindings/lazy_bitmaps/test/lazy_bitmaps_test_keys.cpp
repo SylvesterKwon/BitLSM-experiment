@@ -9,7 +9,7 @@
 using namespace experiment::lazy_bitmaps;
 
 int main() {
-  // Range keys order by (attr, bin), so one attribute's bins are contiguous.
+  // Range keys order by (attr, bin).
   std::string a, b, c, d;
   RangeBinKey(1, 0, &a);
   RangeBinKey(1, 1, &b);
@@ -35,8 +35,7 @@ int main() {
     prev = k;
   }
 
-  // The patched operand equals CRoaring's own serialization and decodes to
-  // {rowid}.
+  // The patched operand equals CRoaring's serialization and decodes to {rowid}.
   SingleRowidOperand operand;
   std::mt19937 gen(7);
   static const uint32_t fixed[] = {0u, 1u, 0xFFFFu, 0x10000u};

@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 """Plot ingest time and on-disk size per cell for myrocks_integration_test.
 
-Reads the `ingest.csv` written by ingest_run.py and draws one bar per
+Reads the ingest.csv written by ingest_run.py and draws one bar per
 (engine, index_layout) cell in two panels: wall-clock seconds to stream the
-whole table row-by-row, and the resulting datadir size.
-
-Ingest time spans ~45x between the LSM cells and InnoDB's composite layout. A
-plain linear axis flattens the five LSM bars into a rug, so the outliers are
-truncated at a cap and marked with a wavy axis break, their true value printed
-above the bar. Pass --log for a log axis instead, or --cap to set the cut by
-hand. Size spans only ~2.6x and never needs breaking.
+table row by row, and the resulting datadir size. Ingest-time bars above a
+cap are truncated and marked with a wavy axis break, the value printed above
+the bar. --log uses a log axis and --cap sets the cut.
 """
 
 import argparse
@@ -22,8 +18,7 @@ import numpy as np
 plt.rcParams.update({"font.size": 6})
 
 
-# (engine, index_layout) in plot order: grouped by engine family, PK-only
-# control first within each group so the maintenance cost reads left to right.
+# (engine, index_layout) in plot order, grouped by engine, PK-only first.
 CELL_ORDER = [
     ("myrocks", "std"),
     ("myrocks", "sk_v1"),
@@ -34,10 +29,7 @@ CELL_ORDER = [
     ("innodb", "sk_v1"),
     ("innodb", "composite_v1"),
 ]
-# Engine is carried by colour + legend, so the tick labels name only the
-# index layout -- spelling out the engine here overruns the tick spacing.
-# The layout names are the paper's, capitalised: they are proper nouns for the
-# configurations under comparison, and the read figure spells them the same way.
+# Tick labels name only the layout. Colour carries the engine.
 CELL_LABELS = {
     ("myrocks", "std"): "PK only",
     ("myrocks", "sk_v1"): "Single",
@@ -66,8 +58,8 @@ ENGINE_LEGEND = [
 
 GIB = float(1 << 30)
 
-# Values above OUTLIER_K * median are treated as outliers when picking an
-# automatic cap; the cap then clears the tallest bar that is not one of them.
+# Values above OUTLIER_K * median are outliers when picking an automatic cap.
+# The cap clears the tallest non-outlier bar.
 OUTLIER_K = 4.0
 CAP_HEADROOM = 1.25
 
@@ -99,7 +91,7 @@ def label_for(cell):
 
 
 def auto_cap(values):
-    """Cap that clears every non-outlier bar, or None if nothing stands out."""
+    """Cap that clears every non-outlier bar, or None without outliers."""
     med = float(np.median(values))
     inliers = [v for v in values if v <= OUTLIER_K * med]
     if not inliers or len(inliers) == len(values):

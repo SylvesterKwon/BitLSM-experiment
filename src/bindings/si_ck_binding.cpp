@@ -31,8 +31,8 @@ void SICKBinding::Open(int argc, char* argv[], const string& db_path,
   bool wa_mode = (result["exp_type"].as<string>() == "write_seq_wa");
   if (wa_mode) stats_ = rocksdb::CreateDBStatistics();
 
-  // The secondary CF differs only in its filter (prefix Bloom, not whole-key);
-  // pass those bits and let OpenSITransactionDB apply the shared regime/cache.
+  // Secondary CF with a prefix Bloom. OpenSITransactionDB applies the shared
+  // options and cache.
   ColumnFamilyOptions si_cf_opts;
   si_cf_opts.prefix_extractor.reset(
       NewCappedPrefixTransform(idx_no_prefix_size_ + si_prefix_length_));

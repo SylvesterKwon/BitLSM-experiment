@@ -19,11 +19,9 @@ using bit_lsm::QueryCondition;
 class RecordParser {
   std::vector<TaxiColumn> columns_;
   std::unordered_map<std::string, uint32_t> col_map_;
-  // indexed_indices_: original column indices to extract as attrs.
-  // If empty, all columns are indexed (default behavior).
+  // Original column indices extracted as attrs. Empty means all columns.
   std::vector<uint32_t> indexed_indices_;
-  // reverse_map_: original_col_idx → position in attrs vector.
-  // Only populated when indexed_indices_ is non-empty.
+  // Original column index -> attrs position. Empty when indexed_indices_ is.
   std::unordered_map<uint32_t, uint32_t> reverse_map_;
   uint32_t attr_num_;
   simdjson::ondemand::parser parser_;  // reuses internal buffer across calls
@@ -54,7 +52,7 @@ class RecordParser {
                    std::vector<Attr>& attrs,
                    std::string& payload) {
     attrs.resize(attr_num_);
-    // Set defaults
+    // Sentinels for absent/null fields: "Null" for kEquality, -1.0 for kRange.
     if (indexed_indices_.empty()) {
       for (uint32_t i = 0; i < attr_num_; i++) {
         if (columns_[i].type == IndexType::kEquality)
@@ -86,7 +84,6 @@ class RecordParser {
       auto val = field.value();
       bool is_null = (val.type() == simdjson::ondemand::json_type::null);
 
-      // Extract the value (sentinel for null)
       IndexType atype = columns_[orig_idx].type;
       std::string str_val;
       double dbl_val = -1.0;
@@ -107,9 +104,8 @@ class RecordParser {
         dbl_val = val.get_double().value();
       }
 
-      // Route to attrs (indexed) or payload (non-indexed)
+      // Indexed columns go to attrs, the rest to the payload.
       if (indexed_indices_.empty()) {
-        // All indexed
         if (atype == IndexType::kEquality)
           attrs[orig_idx] = str_val;
         else
@@ -117,13 +113,11 @@ class RecordParser {
       } else {
         auto it = reverse_map_.find(orig_idx);
         if (it != reverse_map_.end()) {
-          // Indexed attr
           if (atype == IndexType::kEquality)
             attrs[it->second] = str_val;
           else
             attrs[it->second] = dbl_val;
         } else {
-          // Non-indexed → length-prefixed payload
           if (atype == IndexType::kEquality) {
             AppendPayloadField(payload, orig_idx,
                                str_val.data(), str_val.size());
@@ -144,10 +138,8 @@ struct FilterResult {
   uint32_t hint_most_selective_attr = UINT32_MAX;  // oracle hint (UINT32_MAX = none)
 };
 
-/// Helper: extract a query comparand from a simdjson value, given the attr
-/// role. Returns the QueryCondition::value variant (int64/uint64/double/string,
-/// no monostate), not Attr — the drivers only produce double (ORDERED) and
-/// string (UNORDERED) comparands.
+/// Query comparand from a simdjson value. A string for kEquality attrs, a
+/// double for kRange.
 inline decltype(QueryCondition::value) ExtractValue(
     simdjson::ondemand::value val, IndexType atype) {
   if (atype == IndexType::kEquality) {
@@ -206,7 +198,7 @@ inline FilterResult ParseFilters(
       }
       clause_groups.push_back(std::move(clause));
     } else if (op_str == "range") {
-      // Lower bound
+      // Half-open: lo <= x < hi.
       {
         bit_lsm::OrClause clause;
         QueryCondition cond;
@@ -216,7 +208,6 @@ inline FilterResult ParseFilters(
         clause.push_back(cond);
         clause_groups.push_back(std::move(clause));
       }
-      // Upper bound
       {
         bit_lsm::OrClause clause;
         QueryCondition cond;
@@ -239,7 +230,6 @@ inline FilterResult ParseFilters(
 
   BitLSMQuery query(std::move(clause_groups));
 
-  // Parse optional oracle hint: most_selective_attr
   uint32_t hint_attr = UINT32_MAX;
   auto hint_field = doc["most_selective_attr"].get_string();
   if (!hint_field.error()) {

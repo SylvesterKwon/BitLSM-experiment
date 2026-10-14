@@ -1,23 +1,10 @@
 #!/usr/bin/env python3
 """Reduce a write_perf result directory to one tidy CSV.
 
-ingest.csv already carries one row per (engine, index_layout) run, so this is
-a projection rather than an aggregation: it keeps the columns a figure or a
-paragraph actually uses, converts bytes to GiB, and adds the ratios against
-the layout each cell is meant to be read against.
-
-Two baselines, because the write axis answers two questions:
-
-  * vs_std -- what the index costs. The `std` layout is the same engine with
-    no secondary index at all, so this isolates index maintenance from the
-    engine's own write path.
-  * vs_engine_sk -- what BitLSM costs over conventional secondary indexes,
-    the comparison the read side is also read against (bitlsm/sk_bi_v1
-    against myrocks/sk_v1: same engine family, same table, index scheme the
-    only variable).
-
-Both are omitted when the run being compared against is not in the sweep,
-rather than filled with a placeholder.
+A projection of ingest.csv with bytes in GiB and two ratios per cell.
+vs_std is against the same engine's std layout (no secondary index).
+vs_engine_sk is against the engine's sk_v1 layout. Both are empty when the
+baseline run is not in the sweep.
 
 Usage:
     python3 experiments/myrocks_integration_test/summarize_ingest.py <result_dir>
@@ -31,9 +18,8 @@ import sys
 
 GIB = 1 << 30
 
-# LSM engines share a write path, so an LSM cell's baselines are the MyRocks
-# runs -- the sweep carries no bitlsm/std, and a BitLSM build writing an
-# unindexed table is MyRocks writing an unindexed table. InnoDB is its own.
+# bitlsm cells use the myrocks runs as baselines. The sweep has no bitlsm/std,
+# and a BitLSM build writing an unindexed table is MyRocks.
 SK_BASELINE = {"bitlsm": ("myrocks", "sk_v1"),
                "myrocks": ("myrocks", "sk_v1"),
                "innodb": ("innodb", "sk_v1")}

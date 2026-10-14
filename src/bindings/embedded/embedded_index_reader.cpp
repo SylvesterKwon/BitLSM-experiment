@@ -14,13 +14,9 @@ EmbeddedIndexReader::EmbeddedIndexReader(Slice& index_block,
                                          uint32_t bloom_bits_in,
                                          bool metadata_only)
     : options(opts), bloom_bits(bloom_bits_in), metadata_only_(metadata_only) {
-  // Both modes parse the same small directory (Sections A/B/D + footer) into
-  // owned vectors. Resident mode additionally copies the whole blob and
-  // keeps base_ into that copy so BlockFilterRegion can serve Section C
-  // (the bulky per-block payload) without a read; metadata mode parses
-  // straight out of index_block and retains no pointer into it -- the block
-  // is freed after construction (RetainsIndexContents() == false), so
-  // keeping any would be a use-after-free.
+  // Both modes parse the directory into owned vectors. Only resident mode keeps
+  // base_, pointing into its blob copy. In metadata mode index_block is freed
+  // after this.
   const char* base;
   if (metadata_only_) {
     base = index_block.data();
@@ -62,9 +58,8 @@ UserDefinedIndexBuilder* EmbeddedIndexFactory::NewBuilder() const {
 }
 std::unique_ptr<UserDefinedIndexReader> EmbeddedIndexFactory::NewReader(
     Slice& index_block) const {
-  // Mode follows the factory flag so it can never disagree with
-  // ProducesMetadataOnlyReaders(): the open path checks that BEFORE the
-  // reader exists, to decide whether to cache the raw blob.
+  // Mode must agree with ProducesMetadataOnlyReaders(). The open path consults
+  // it before the reader exists.
   return std::make_unique<EmbeddedIndexReader>(index_block, options_,
                                                bloom_bits_,
                                                options_.ondemand_index);

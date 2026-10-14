@@ -1,6 +1,5 @@
-// End-to-end test of LazyBitmapsBinding through the Binding interface: the
-// spec's acceptance checks 1 (result equality against an oracle, before and
-// after overwrites) and 2 (a reopen resumes the rowid counter at max + 1).
+// End-to-end test of LazyBitmapsBinding. Query results equal an oracle before
+// and after overwrites. A reopen resumes the rowid counter at max + 1.
 // Run: ./build/bin/lazy_bitmaps_test_db
 #include "lazy_bitmaps_binding.h"
 
@@ -75,8 +74,7 @@ std::vector<Attr> RandomAttrs(const Schema& s, std::mt19937& gen) {
   return attrs;
 }
 
-// c attributes chosen at random; categorical -> OR of k values, continuous ->
-// [lo, lo + width). Mirrors benchmark_experiment.h's build_read_query.
+// Random query. Categorical -> OR of k values, continuous -> [lo, lo + width).
 BitLSMQuery RandomQuery(const Schema& s, std::mt19937& gen) {
   const uint32_t c =
       std::uniform_int_distribution<uint32_t>(1, s.options.attr_num)(gen);
@@ -156,7 +154,7 @@ int main() {
   std::vector<BitLSMQuery> queries;
   for (int i = 0; i < kQueries; ++i) queries.push_back(RandomQuery(f.schema, gen));
 
-  // Before any update every rowid maps to a distinct PK: |Q| == |PKs|.
+  // Before any update, |Q| == |PKs|.
   int nonzero = 0;
   for (auto& q : queries) {
     auto r = b.Scan(q);
@@ -167,7 +165,7 @@ int main() {
   }
   assert(nonzero > kQueries / 2);
 
-  // Overwrites leave stale rowids behind; dedup and validation hide them.
+  // Overwrites leave stale rowids. Dedup and validation hide them.
   for (uint64_t i = 0; i < kOverwrites; ++i) {
     const std::string pk = Pk(gen() % kRows);
     auto attrs = RandomAttrs(f.schema, gen);
@@ -185,8 +183,7 @@ int main() {
   }
   assert(stale > 0);
 
-  // Reopen: the counter resumes at max + 1 (from rowid_map) and the sidecar
-  // policy is used, so the same --schema flag is accepted and ignored.
+  // Reopen. The counter resumes at max + 1 and the sidecar policy is used.
   b.Close();
   LazyBitmapsBinding b2;
   b2.Open(f.argc(), f.argv.data(), f.db_path, f.schema.options);
@@ -201,7 +198,7 @@ int main() {
     auto r = b2.Scan(q);
     assert(r.ok && r.matched == oracle.Count(q));
   }
-  // The index I/O counters move on a reopened (cold block cache) DB.
+  // Index I/O counters move on a reopened DB with a cold block cache.
   assert(b2.GetIndexIoStats().bytes > 0);
   b2.Close();
 

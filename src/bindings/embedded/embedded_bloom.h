@@ -1,6 +1,6 @@
 #pragma once
-// Self-contained Bloom filter for the Embedded baseline (per block, per
-// categorical attribute). Standard double-hashing; k derived from bits-per-key.
+// Per-block, per-categorical-attribute Bloom filter for the Per-Block Filters
+// baseline. Double hashing, k derived from bits-per-key.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -29,10 +29,8 @@ class BloomBuilder {
   std::string Finish(uint32_t bits_per_key) const {
     uint32_t nbits = std::max<uint32_t>(
         1, static_cast<uint32_t>(hashes_.size()) * bits_per_key);
-    // Round up to a multiple of 8 so that stored_bytes*8 == nbits used to
-    // place bits. Without this, callers reconstructing nbits as bits.size()*8
-    // would get a larger nbits, causing bit positions to map differently and
-    // producing false negatives.
+    // Round nbits up to a multiple of 8. The reader derives nbits from the
+    // stored byte count.
     nbits = ((nbits + 7) / 8) * 8;
     uint32_t nbytes = nbits / 8;
     std::string out(nbytes, '\0');
@@ -52,10 +50,7 @@ class BloomBuilder {
   std::vector<uint64_t> hashes_;
 };
 
-// Query the Bloom filter stored in `bits` (length stored_bytes).
-// Caller contract: pass nbits = stored_bytes*8, which by construction equals
-// the nbits used at build time (BloomBuilder::Finish rounds up to a multiple
-// of 8 before placing bits, so bits.size()*8 == build-time nbits always).
+// Query the Bloom filter in `bits`. Pass nbits = stored_bytes*8.
 inline bool BloomMaybe(const char* bits, uint32_t nbits, uint32_t bits_per_key,
                        std::string_view key) {
   if (nbits == 0) return true;

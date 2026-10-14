@@ -1,28 +1,9 @@
 #!/usr/bin/env python3
 """Reduce a read_perf result directory to one tidy CSV per cell.
 
-perf_mode.csv carries one row per (cell, query) with counters attached; a
-writing agent needs the per-cell table the figures are drawn from, with the
-aggregation already applied. This emits one row per cell, plus the per-query
-rows in a second file, so prose and figures cannot disagree.
-
-Two statistics, chosen for different reasons:
-
-  * across repetitions of one query, the median -- interference only ever
-    makes a run slower, so the distribution is one-sided and a single slow
-    sample would drag a mean. perf_run.py already reduces cold_reps this way,
-    so cold_ms arrives here as that median.
-  * across queries, the geometric mean -- latencies span four orders of
-    magnitude within a workload (SSB: 4ms to 36s), and an arithmetic mean
-    over that range reports the two slowest queries and nothing else.
-
-Cold is the headline: under direct I/O a fresh server is the whole cold
-mechanism, and it is the number that answers "what does this cost when the
-data is not already in memory".
-
-A cell is (engine, index_layout, plan, session_vars). session_vars is part of
-the key, not decoration: two cells can differ in nothing else, and collapsing
-them silently overwrites one with the other.
+One row per cell (engine, index_layout, plan, session_vars), plus the
+per-query rows in a second file. Median across repetitions of one query,
+geometric mean across queries. session_vars is part of the cell key.
 
 Usage:
     python3 experiments/myrocks_integration_test/summarize_query_performance.py <result_dir>
@@ -35,15 +16,10 @@ import os
 import statistics as st
 import sys
 
-# The cell key. session_vars included deliberately -- see the module docstring.
 CELL_KEY = ["engine", "index_layout", "plan", "session_vars"]
 
-# Physical read counters, per engine. The LSM engines report block-cache
-# misses (a count of blocks) and InnoDB reports buffer-pool reads (a count of
-# pages); bytes are derived from the unit size rather than compared directly,
-# because rocksdb_bytes_read counts user bytes returned, not bytes read from
-# disk, and comparing it against innodb_data_read compares two different
-# things.
+# Physical read counters per engine. rocksdb_bytes_read is user bytes
+# returned, not device bytes.
 IO_COUNT = {"innodb": "innodb_buffer_pool_reads",
             "myrocks": "rocksdb_block_cache_miss",
             "bitlsm": "rocksdb_block_cache_miss"}
@@ -62,7 +38,7 @@ def read_rows(result_dir):
 
 
 def per_query(rows):
-    """One row per (cell, query), carrying the numbers a figure would plot."""
+    """One row per (cell, query)."""
     out = []
     for r in rows:
         eng = r["engine"]
@@ -86,8 +62,7 @@ def per_query(rows):
 
 
 def per_cell(qrows):
-    """One row per cell: the geometric mean over its queries, and the spread
-    that says whether the aggregate can be trusted."""
+    """One row per cell with the geometric mean over its queries."""
     cells = {}
     for r in qrows:
         cells.setdefault(tuple(r[k] for k in CELL_KEY), []).append(r)
@@ -96,8 +71,7 @@ def per_cell(qrows):
         cold = [r["cold_ms"] for r in group]
         warm = [r["warm_ms_median"] for r in group if r["warm_ms_median"]]
         io = [r["io_reads"] for r in group if r["io_reads"] is not None]
-        # Widest single-query repetition spread in the cell: the honest answer
-        # to "how much of this number is measurement noise".
+        # Widest per-query spread across repetitions in the cell.
         spreads = [r["cold_ms_max"] / r["cold_ms_min"]
                    for r in group
                    if r["cold_ms_min"] and r["cold_ms_max"] and r["cold_ms_min"] > 0]
@@ -120,11 +94,8 @@ def per_cell(qrows):
 
 
 def check_coverage(qrows):
-    """Every cell must cover the same queries, or the geometric means are not
-    comparable: a cell missing one query is averaged over a different set,
-    and dividing two such means excuses the shorter cell from whatever it
-    could not run. Loud rather than silent -- this went unnoticed once,
-    when the composite cells skipped the one query no composite serves."""
+    """Warn when cells do not cover the same queries. The geometric means
+    are then not comparable."""
     cells = {}
     for r in qrows:
         key = tuple(r[k] for k in CELL_KEY)
@@ -141,8 +112,7 @@ def check_coverage(qrows):
 
 
 def add_ratios(cells):
-    """Every cell against the fastest cell of its workload, so a reader can
-    see the ordering without dividing anything by hand."""
+    """Ratio of every cell to the fastest cell of its workload."""
     best = {}
     for r in cells:
         w = r["workload"]

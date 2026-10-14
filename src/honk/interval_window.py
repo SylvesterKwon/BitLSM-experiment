@@ -1,24 +1,10 @@
 """Interval-window filter strategy: ``start_attr >= x AND end_attr < y``.
 
-A query of this shape asks for the intervals that begin and end inside one
-window -- on the taxi data, the trips picked up after x and dropped off
-before y. The two attributes are fixed by the query block, so unlike the
-other strategies nothing about the attribute choice is random; only the
-window moves.
-
-The window is built to hit a target selectivity exactly. A target is drawn
-log-uniformly from the block's band (a tight band pins it to one level), x is
-the start value of a random row, and y is the k-th smallest end value among
-the rows starting at or after x, k being the target row count: the window
-then holds exactly k rows (ties on y aside). phases._generate_read still
-checks the band on the joint filter over the full dataset, so a tie or a row
-with a garbage end value that lands the query outside the band is redrawn.
-
-Both bounds are emitted as ordinary two-sided "range" filters with the open
-side carrying a sentinel far outside the data domain. The player, the
-candidate-count tool and compute_selectivity_percent therefore need no
-one-sided range support, and BitLSM folds the two conditions on one attribute
-into a single interval, so the sentinel bound costs nothing at query time.
+The attributes are fixed by the query block. Only the window moves. x is the
+start value of a random row. y is the k-th smallest end value among rows
+starting at or after x, so the window holds k rows. k is log-uniform over
+the selectivity band. Both bounds are emitted as two-sided "range" filters
+with a sentinel on the open side.
 """
 
 from __future__ import annotations
@@ -28,21 +14,19 @@ import math
 import numpy as np
 import pandas as pd
 
-# Open-side sentinels, in epoch seconds: 1970-01-01 and 2100-01-01. Both lie
-# outside every value the dataset holds after NA filling.
+# Open-side sentinels, in epoch seconds: 1970-01-01 and 2100-01-01. Both are
+# outside every value in the dataset after NA filling.
 FAR_PAST = 0
 FAR_FUTURE = 4_102_444_800
 
-# Rows examined past the anchor when placing y: k rows must start at or after
-# x and end before y, and trips that run past y are skipped over, so the slice
-# is a multiple of k. Doubled when even that is not enough.
+# Rows examined past the anchor when placing y, as a multiple of k. Doubled
+# when the slice is too short.
 SLICE_FACTOR = 4
 SLICE_MIN = 1000
 
 
 def _epoch_seconds(series: pd.Series) -> np.ndarray:
-    """A datetime or numeric column as int64 epoch seconds (NA -> -1, which
-    the dataset loader already substitutes for numeric NA)."""
+    """A datetime or numeric column as int64 epoch seconds (NA -> -1)."""
     if pd.api.types.is_datetime64_any_dtype(series):
         out = series.to_numpy().astype("datetime64[s]").astype(np.int64)
         out[pd.isna(series).to_numpy()] = -1
@@ -70,11 +54,11 @@ class IntervalWindowFilterGenerator:
         if k >= self._n:
             raise ValueError("target selectivity selects the whole dataset")
 
-        # Anchor: a random row, far enough from the end that k rows follow.
+        # Random anchor row, far enough from the end that k rows follow.
         anchor = int(rng.integers(0, self._n - k))
         x = int(self._start[anchor])
-        # Rows starting before x but sharing its start value must count too:
-        # the predicate is start >= x. Move the anchor to the run's first row.
+        # Rows sharing x's start value count too (start >= x). Move the anchor
+        # to the first row of that run.
         anchor = int(np.searchsorted(self._start, x, side="left"))
 
         m = max(SLICE_MIN, SLICE_FACTOR * k)
@@ -82,10 +66,9 @@ class IntervalWindowFilterGenerator:
             stop = min(self._n, anchor + m)
             ends = np.sort(self._end[anchor:stop])
             if k <= len(ends):
-                y = int(ends[k - 1]) + 1     # end < y admits exactly k rows
-                # Rows past the slice start no earlier than its last start; if
-                # y lies at or below that, none of them can end before y, so
-                # the count is exact. Otherwise widen the slice.
+                y = int(ends[k - 1]) + 1     # end < y admits k rows
+                # Rows past the slice start at or after its last start value. If y
+                # is at or below that, none of them end before y.
                 if y <= int(self._start[stop - 1]) or stop == self._n:
                     break
             if stop == self._n:
@@ -99,11 +82,8 @@ class IntervalWindowFilterGenerator:
         ]
 
 
-# One generator per (dataframe, attribute pair), built on first use: the
-# other strategies are constructed up front in cli.py and threaded through
-# every phase function, and this one keeps that plumbing untouched by
-# building itself from the df that _generate_read already receives. The
-# dataframe lives for the whole run, so id(df) identifies it safely.
+# One generator per (dataframe, attribute pair), built on first use. The
+# dataframe is kept for the run, so id(df) is a stable key.
 _generators: dict[tuple[int, str, str], IntervalWindowFilterGenerator] = {}
 
 

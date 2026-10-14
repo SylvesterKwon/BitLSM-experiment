@@ -1,14 +1,9 @@
 #pragma once
-// One SST's candidate rows for a query, computed exactly as the BitLSM query
-// path computes them, through SABIReader's public API.
-//
-// Mirrors third_party/BitLSM @ 168d595 src/include/sabi_table_iterator.cpp:
-// the constructor's skips (query.unsat, QueryCanMatch) and
-// SABITableIterator::BuildQueryBitmap, which is private and is transcribed
-// here: OR the bins SelectBins picks within a clause, AND across clauses,
-// subtract the tombstone. The rows in the returned bitmap are the rows the
-// iterator fetches and verifies. Re-check the transcription after a
-// submodule bump.
+// One SST's candidate rows for a query, computed through SABIReader's public
+// API. Mirrors SABITableIterator's constructor skips, query.unsat and
+// QueryCanMatch, and its private BuildQueryBitmap: OR the bins SelectBins
+// picks within a clause, AND across clauses, subtract the tombstone. Re-check
+// after a submodule bump.
 #include <cstdint>
 #include <vector>
 

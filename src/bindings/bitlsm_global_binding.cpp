@@ -98,10 +98,8 @@ void BitLSMGlobalBinding::Open(int argc, char* argv[],
   std::cout << "[BitLSMGlobalBinding] building with bin policy " << policy_path
             << " (" << policy->rows << " rows of " << policy->source << ")\n";
 
-  // What bit_lsm::BitLSM's constructor does before DB::Open, minus the SABI
-  // factory: io_uring opt-in, then the per-CF options of BuildCFOptions
-  // (bit_lsm.cpp) with GlobalSABIFactory in place of SABIFactory. The core's
-  // stats listener is left out: it only feeds the estimator, which is off.
+  // Same setup as bit_lsm::BitLSM's constructor, with a GlobalSABIFactory and
+  // no stats listener.
   if (build_opts_.scan_prefetch_depth > 0 || build_opts_.ondemand_index)
     bit_lsm::EnableRocksDbIOUring();
   raw_options_ = rocksdb_options;
@@ -128,7 +126,6 @@ void BitLSMGlobalBinding::OpenRaw() {
   raw_cf_ = handles[0];
 }
 
-// Closes the way bit_lsm::BitLSM's destructor does.
 void BitLSMGlobalBinding::CloseRaw() {
   raw_db_->DestroyColumnFamilyHandle(raw_cf_);
   raw_cf_ = nullptr;
@@ -143,7 +140,6 @@ void BitLSMGlobalBinding::Put(const std::string& pk,
                                const std::vector<Attr>& attrs,
                                const std::string& payload) {
   if (!BuildMode()) Fail("Put on a DB opened for queries (no --bin_policy)");
-  // BitLSM::Put: attr count check, v3 value encoding, one Put.
   if (attrs.size() != build_opts_.attr_num)
     Fail("the number of attrs does not match the schema");
   bit_lsm::EncodeValue(*layout_, attrs, payload, serialized_value_);
@@ -170,15 +166,10 @@ void BitLSMGlobalBinding::Close() {
     if (db_) CheckSstsUnchanged(db_->GetInternalDB(), db_path_, "at close");
     return BitLSMBinding::Close();
   }
-  // A write-only load leaves compactions RocksDB schedules only later:
-  // releasing the last snapshot marks bottommost files whose sequence numbers
-  // can now be zeroed (DBImpl::ReleaseSnapshot -> UpdateOldestSnapshot), and a
-  // write-only load takes no snapshot, so the first query's iterator is what
-  // triggers it. Left alone, that query would rewrite those SSTs with the core
-  // builder (a local-bins DB gets the same compaction on its first query).
-  // Settle it here, under the global builder: reopen, take and release a
-  // snapshot, drain, and repeat until a round changes nothing; only then
-  // record the SST set.
+  // Releasing a snapshot schedules bottommost sequence-number zeroing. A
+  // write-only load takes no snapshot, so the first query would trigger it
+  // under the core builder. Trigger it here under the global builder until a
+  // round changes nothing, then record the SST set.
   WaitForQuiescence();
   SstSet settled = LiveSsts(raw_db_.get());
   for (int round = 1;; ++round) {

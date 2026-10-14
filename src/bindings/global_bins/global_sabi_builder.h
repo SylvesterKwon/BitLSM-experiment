@@ -1,23 +1,11 @@
 #pragma once
-// Fork of bit_lsm::SABIBuilder for the global-bins ablation.
-//
-// FORKED FROM third_party/BitLSM @ 168d595 (src/include/sabi.h SABIBuilder,
-// src/include/sabi_builder.cpp). Everything except SetBinningPolicy() is a
-// verbatim copy, so the blob this builder writes is the core's v8 layout and
-// the unmodified SABIReader opens it. global_bins_xcheck proves the copy is
-// byte-identical to the core builder; re-run it after every submodule bump.
-//
-// With no policy the builder behaves exactly like the core (per-SST local
-// bins). With a policy it takes the bin counts and boundaries from the oracle
-// BinPolicy instead of from this SST's rows, and keeps the per-SST pruning the
-// reader derives from the blob:
-//   - kRange: the global boundaries are clamped to this SST's [min, max], so
-//     the first and last boundary are still the SST's own bounds (the reader's
-//     min/max skip), while every interior boundary is the global one.
-//   - kEquality: only the values present in this SST are listed, so the
-//     reader's "value not in this SST" skip still fires.
-// A value outside the policy's range, or a categorical value the policy never
-// saw, cannot happen with an oracle policy and aborts the build.
+// Fork of bit_lsm::SABIBuilder (sabi.h, sabi_builder.cpp at BitLSM 168d595)
+// for BitLSM-Global. Verbatim except SetBinningPolicy(). The blob is the core's
+// v8 layout and the unmodified SABIReader opens it. global_bins_xcheck checks
+// byte identity. Re-run it after every submodule bump.
+// With no policy the builder does the core's per-SST binning. With one, bin
+// counts and boundaries come from the BinPolicy. kRange boundaries are clamped
+// to this SST's [min, max]. kEquality entries list only values present here.
 #include <memory>
 #include <string>
 #include <variant>
@@ -37,16 +25,15 @@ using bit_lsm::SABISchema;
 class GlobalSABIBuilder : public rocksdb::UserDefinedIndexBuilder {
  private:
   SABISchema schema_;
-  std::unique_ptr<AttrExtractor> extractor_;  // exclusively owned
+  std::unique_ptr<AttrExtractor> extractor_;
   std::vector<EncodedAttr>
       scratch_;  // per-row extraction buffer, attr_num slots
-  // Oracle policy; nullptr = the core's per-SST binning.
+  // nullptr = the core's per-SST binning.
   std::shared_ptr<const BinPolicy> policy_;
 
-  // Interned buffer for one unordered attribute: each distinct value is
-  // appended once to a string arena and rows keep only its dense id. The
-  // value -> id lookup is a flat open-addressing table so high-cardinality
-  // attributes pay no per-value node allocation.
+  // Interned buffer for one kEquality attribute. Distinct values are in a
+  // string arena, rows store the dense id. value -> id is an open-addressing
+  // table.
   struct EqualityAttrBuf {
     struct ValueRef {
       uint32_t offset;
@@ -68,58 +55,45 @@ class GlobalSABIBuilder : public rocksdb::UserDefinedIndexBuilder {
     static constexpr size_t kInitSlots = 1024;  // power of two
     std::vector<uint64_t> slot_hash_ = std::vector<uint64_t>(kInitSlots);
     std::vector<uint32_t> slot_id_ =
-        std::vector<uint32_t>(kInitSlots, 0);  // id + 1; 0 = empty slot
+        std::vector<uint32_t>(kInitSlots, 0);  // id + 1, 0 = empty slot
     size_t used_ = 0;
 
     void Grow();
   };
 
-  // Dense per-row buffer for one kRange attribute: values as bytes, append
-  // only, so a row costs one memcpy. Sort() fills `sorted` (row positions in
-  // value order) and `distinct`; the bin budget and the binning sweep both
-  // read those, so the sort happens once.
+  // Dense per-row buffer for one kRange attribute. Sort() fills `sorted`,
+  // `run_start` and `distinct` once.
   struct RangeAttrBuf {
     BytesList values;
     std::vector<uint32_t> sorted;     // row positions in value order
     std::vector<uint32_t> run_start;  // equal-value runs in `sorted`, plus n
     uint64_t distinct = 0;
-    // Length shared by every value so far: -2 while empty, -1 once two
-    // lengths differ. Uniform 8-byte values (every numeric attr) sort as
-    // contiguous okeys instead of through arena offsets.
+    // Common value length. -2 while empty, -1 once two lengths differ.
+    // Uniform 8-byte values sort as okeys.
     int32_t uniform_len = -2;
-    // Dense row -> local bin, filled by SetRangeBinningPolicy in one walk
-    // over the sorted runs against the final boundaries.
+    // Dense row -> local bin, filled by the range binning policy.
     std::vector<uint32_t> bin_of_row;
     void Push(std::string_view v);
     void Sort();
   };
 
-  // Per-attr value buffer, dense: data rows only (kRange bytes; kEquality
-  // interned bytes). NULL and tombstone rows push nothing — they
-  // live solely in attr_null_rows_ / tombstone_bitmap — so binning statistics
-  // are plain scans. CalculateBitmapIndex is the single place that re-aligns
-  // buffer entries with row ids by skipping exactly those bitmaps' ids.
+  // Per-attr value buffer, data rows only. NULL and tombstone rows go to
+  // attr_null_rows_ / tombstone_bitmap and push nothing here.
   std::vector<std::variant<EqualityAttrBuf, RangeAttrBuf>> attr_buf_;
-  // Per-attr set of row ids whose value is SQL NULL. NULL rows land in no
-  // value bin and never enter binning-boundary estimation, so range/equality
-  // queries auto-exclude them. Empty for non-nullable attrs.
+  // Per-attr row ids whose value is SQL NULL. They are in no value bin. Empty
+  // for non-nullable attrs.
   std::vector<roaring::Roaring> attr_null_rows_;
 
-  // Statistics
-  uint64_t total_data_entries_size_uncomp_ = 0;  // total size of KVPs (bytes)
-  uint32_t data_entries_cnt_ = 0;   // total number of KVPs in current table
-  uint32_t index_entries_cnt_ = 0;  // total number of index entries added
-  // Per-attr exact distinct values (directory field). kRange: the sorted
-  // buffer's run count; kEquality: the interning table size.
+  uint64_t total_data_entries_size_uncomp_ = 0;  // bytes, keys + values
+  uint32_t data_entries_cnt_ = 0;   // KV pairs in this SST
+  uint32_t index_entries_cnt_ = 0;  // index entries added
+  // Per-attr distinct counts, a directory field.
   std::vector<uint64_t> distinct_cnts_;
 
-  // Bitmap Index
   BitmapIndex bitmap_index_;
 
-  // Index blob
   std::string index_blob_;
 
-  // Helper methods
   void SetBinningPolicy();
   void SetEqualityBinningPolicy(uint32_t i);
   void SetRangeBinningPolicy(uint32_t i);
@@ -141,10 +115,9 @@ class GlobalSABIBuilder : public rocksdb::UserDefinedIndexBuilder {
                   const rocksdb::Slice& value) override;
   rocksdb::Status Finish(rocksdb::Slice* index_contents) override;
 
-  // Policy tool: run the core's per-SST binning over every row added so far
-  // and return it as a BinPolicy. Feeding the whole workload through here is
-  // what makes the oracle policy the core's own algorithm. Only valid on a
-  // builder without a policy; the builder cannot Finish() afterwards.
+  // Runs the core's per-SST binning over every row added so far and returns
+  // it as a BinPolicy. Only valid without a policy. The builder cannot
+  // Finish() afterwards.
   BinPolicy ExportLocalPolicy();
 };
 

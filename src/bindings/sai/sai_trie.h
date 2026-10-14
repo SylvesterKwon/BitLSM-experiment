@@ -1,9 +1,9 @@
 #pragma once
-// Serialized byte-trie term dictionary for categorical attrs.
-// Corresponds to Cassandra's TrieTermsDictionaryWriter / TrieTermsDictionaryReader
-// (src/java/org/apache/cassandra/index/sai/disk/v1/trie/TrieTermsDictionaryWriter.java):
-// byte-comparable trie, leaf payload = (postings offset, count). Deviation D8:
-// plain DFS serialization instead of the page-aware incremental codec.
+// Serialized byte-trie term dictionary for categorical attrs, mirroring
+// Cassandra's TrieTermsDictionaryWriter/Reader: byte-comparable trie, leaf
+// payload of (postings offset, count), DFS serialization, not page-aware.
+// Node: [u8 has_value][if set: u32 postings_off, u32 count][u16 nch]
+// [(u8 byte, u32 off) x nch], children sorted by byte.
 #include <cstdint>
 #include <map>
 #include <string>
@@ -18,10 +18,10 @@ struct TrieEntry {
 
 class TrieWriter {
  public:
-  // Terms may be added in any order (std::map sorts); duplicates assert.
+  // Any insertion order. Duplicates assert.
   void Add(std::string_view term, uint32_t postings_off, uint32_t count);
-  // Appends [u32 root_off][nodes...] at out's end; node offsets are relative
-  // to the first appended byte (the region base passed to TrieLookup).
+  // Appends [u32 root_off][nodes...] to out. Node offsets are relative to the
+  // first appended byte, the region base passed to TrieLookup.
   void AppendTo(std::string& out) const;
 
  private:

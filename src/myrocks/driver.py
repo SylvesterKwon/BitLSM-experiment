@@ -1,26 +1,18 @@
-"""Plan-mode cell driver (harness plan D3/D4).
+"""Plan-mode cell driver.
 
-One cell = (engine, index_layout, query_id, plan, session_vars).
-Protocol per cell — always a FRESH session so no state leaks between cells:
-  connect -> SET session vars -> EXPLAIN FORMAT=JSON -> optimizer_trace
-  -> (optional) ground-truth COUNT -> one result row.
-
-Plans resolve against the layout's secondary indexes (fail-loud: a plan
-that cannot bind to the layout is a config error, never a silent `auto`):
-  auto        unhinted — the optimizer's own choice
-  force_bi    FORCE INDEX (bi) per bi-carrying table
-  ignore_bi   IGNORE INDEX (bi) per bi-carrying table
-  fullscan    IGNORE INDEX (<all secondary>) — lower-bound baseline
-  index_merge /*+ INDEX_MERGE(t) */ — SK-intersection baseline
-  force_composite  FORCE INDEX (<the query's designed composite>) — the
-              composite_v1 upper bound actually realized. Needed because
-              the optimizer does not reliably pick it: on taxpayer MyRocks
-              estimates the 2-column comp_03 at 1 row against comp_01's 92
-              for a query where comp_03 in fact matches more rows, so 6/21
-              queries ran 2.6x slower than the layout can do.
-Table hints are injected per FROM reference ("title AS t" -> "... t FORCE
-INDEX (bi)"); optimizer hints go after the first SELECT.
-Execution counters / wallclock (metrics.py) belong to perf-mode (H4).
+One cell = (engine, index_layout, query_id, plan, session_vars), run on a
+fresh session: connect, SET session vars, EXPLAIN FORMAT=JSON, optimizer
+trace, optional ground-truth COUNT, one result row. Plans resolve against the
+layout's secondary indexes and raise when they cannot bind:
+  auto             unhinted, the optimizer's own choice
+  force_bi         FORCE INDEX (bi) per bi-carrying table
+  ignore_bi        IGNORE INDEX (bi) per bi-carrying table
+  fullscan         IGNORE INDEX (<all secondary>), lower-bound baseline
+  index_merge      /*+ INDEX_MERGE(t) */, SK-intersection baseline
+  force_composite  FORCE INDEX (<the query's composite>), composite_v1
+                   upper bound
+Table hints are injected per FROM reference. Optimizer hints go after the
+first SELECT.
 """
 
 import json
@@ -38,14 +30,10 @@ PLANS = ("auto", "force_bi", "ignore_bi", "fullscan", "index_merge",
 
 
 def resolve_plan(plan: str, secondary_indexes: dict, force_index: str = None):
-    """Map a plan name to concrete hints for a layout, given
-    {table: [secondary index names]}. Returns (table_hints, select_hints)
-    where table_hints = {table: index-hint string} and select_hints =
-    [optimizer-hint bodies]. Raises when the plan cannot bind — a silently
-    un-hinted cell would be indistinguishable from `auto`.
-
-    force_index names the per-query index for force_composite; the caller
-    resolves it from the workload (Workload.composite_index_for)."""
+    """Map a plan name to ({table: index-hint string}, [optimizer-hint bodies])
+    for a layout given {table: [secondary index names]}. Raises when the plan
+    cannot bind: an un-hinted cell would be indistinguishable from `auto`.
+    force_index names the per-query composite for force_composite."""
     sec = secondary_indexes or {}
     if plan == "auto":
         return {}, []
@@ -85,10 +73,9 @@ def resolve_plan(plan: str, secondary_indexes: dict, force_index: str = None):
 
 
 def inject_table_hint(sql: str, table: str, hint: str) -> str:
-    """Append an index hint to every FROM-clause reference of `table`,
-    aliased (`X AS y` -> `X AS y HINT`) or bare (`FROM X` -> `FROM X HINT`).
-    Raises if nothing matched — a silently un-hinted cell would be
-    indistinguishable from `auto`."""
+    """Append an index hint to every FROM-clause reference of `table`, aliased
+    (`X AS y` -> `X AS y HINT`) or bare (`FROM X` -> `FROM X HINT`). Raises if
+    nothing matched."""
     new, n = re.subn(rf"\b{table}\s+AS\s+(\w+)", rf"{table} AS \1 {hint}",
                      sql, flags=re.IGNORECASE)
     if n == 0:
@@ -130,9 +117,9 @@ def _walk_tables(node, out):
 
 
 def _walk_range_alternatives(node, out):
-    """Collect (index, rows, chosen) from every range_scan_alternatives
-    block in an optimizer trace — this is where per-index cardinality
-    estimates live regardless of which plan was ultimately chosen."""
+    """Collect (index, rows, cost, chosen) from every range_scan_alternatives
+    block of an optimizer trace. Per-index cardinality estimates, whichever
+    plan was chosen."""
     if isinstance(node, dict):
         for k, v in node.items():
             if k == "range_scan_alternatives" and isinstance(v, list):
@@ -153,9 +140,9 @@ def _walk_range_alternatives(node, out):
 def run_cell(server, database: str, query_id: str, sql: str, plan: str,
              secondary_indexes=None, session_vars=None, actual_where=None,
              trace_path=None, force_index=None) -> dict:
-    """Execute one plan-mode cell on a fresh session; returns a flat dict
-    (one CSV row). `actual_where` = {table: where_clause} ground-truth spec;
-    counts are the caller's to cache across cells (engine-independent)."""
+    """Execute one plan-mode cell on a fresh session. Returns one CSV row as a
+    flat dict. `actual_where` = {table: where_clause} ground-truth spec. The
+    caller caches counts across cells."""
     table_hints, select_hints = resolve_plan(plan, secondary_indexes,
                                              force_index)
     q = sql
@@ -191,7 +178,7 @@ def run_cell(server, database: str, query_id: str, sql: str, plan: str,
         try:
             _walk_range_alternatives(json.loads(trace_text), alts)
         except (json.JSONDecodeError, TypeError):
-            pass  # truncated trace: alts stay empty, row still records sizes
+            pass  # truncated trace: alts stay empty
 
         bi_alt = next((a for a in alts if a["index"] == "bi"), None)
         bi_tab = next((t for t in tables if t["key"] == "bi"), None)
@@ -213,8 +200,7 @@ def run_cell(server, database: str, query_id: str, sql: str, plan: str,
     if bi_est is not None and actual:
         q_error = round(max(bi_est / actual, actual / bi_est), 4)
 
-    # plan-sanity contract (H2c): every measurement row names the access
-    # path it actually measured; perf-mode CSVs must carry these columns.
+    # chosen_* columns are shared with the perf-mode CSVs.
     main = tables[0] if tables else {}
     return {
         "query_id": query_id,

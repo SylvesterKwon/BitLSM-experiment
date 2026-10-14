@@ -2,11 +2,10 @@
 """
 NYC Taxi sequential write experiment.
 
-Replays a taxi TSV workload in write-only mode using honk_player.
-
-After each run exits (drain and Close both done) the DB directory is sized
-with `du -sb`, as seq_write does, and appended to db_size.csv in the result
-directory: one row per DB, keyed by workload, method and DB_PARAMS.
+Replays a taxi TSV workload in write-only mode with honk_player. After the
+run's drain and Close, the DB directory is sized with `du -sb` and appended
+to db_size.csv in the result directory, one row per DB keyed by workload,
+method and DB_PARAMS.
 
 Usage:
     python3 experiments/nyc_taxi_seq_write/run.py exp_set/<params>.json [options]
@@ -43,8 +42,8 @@ BINARY = os.path.join(PROJECT_ROOT, "build", "bin", "honk_player")
 
 DB_PARAMS = ["rho", "bloom_bits"]
 DB_SIZE_COLUMNS = ["workload", "method", *DB_PARAMS, "db_size_bytes"]
-# Parameters that name files: a relative value resolves against the project
-# root, so a param set can point at a file committed with the experiment.
+# Parameters that name files. A relative value resolves against the project
+# root.
 FILE_PARAMS = ["bin_policy"]
 
 

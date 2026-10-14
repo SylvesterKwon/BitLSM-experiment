@@ -19,7 +19,7 @@ int main() {
   opts.attr_specs = {AttrSpec(bit_lsm::IndexType::kEquality, bit_lsm::PhysicalType::kVarBinary, 0), AttrSpec(bit_lsm::IndexType::kRange, bit_lsm::PhysicalType::kFloat, 8),
                      AttrSpec(bit_lsm::IndexType::kRange, bit_lsm::PhysicalType::kFloat, 8)};
 
-  // 1. cat eq + two cont conds on the same attr coalesce (tightened), OR skipped.
+  // cat eq + two cont conds on the same attr coalesce and tighten, OR skipped.
   {
     BitLSMQuery q(std::vector<bit_lsm::OrClause>{
         {{0, CompareOp::EQUAL, std::string("red")}},
@@ -36,7 +36,7 @@ int main() {
     assert(facts[1].lo == 5.0 && !facts[1].lo_inc && facts[1].hi == 10.0 && facts[1].hi_inc);
     assert(facts[2].lo == 7.0 && facts[2].lo_inc && facts[2].hi == 7.0 && facts[2].hi_inc);
   }
-  // 2. Tightening keeps the stricter bound regardless of clause order.
+  // Tightening keeps the stricter bound regardless of clause order.
   {
     BitLSMQuery q(std::vector<bit_lsm::OrClause>{
         {{1, CompareOp::GREATER, 7.0}}, {{1, CompareOp::GREATER, 5.0}}});
@@ -44,21 +44,21 @@ int main() {
     assert(facts.size() == 1 && facts[0].lo == 7.0 && !facts[0].lo_inc &&
            facts[0].hi == inf);
   }
-  // 3. Only-OR query -> no facts.
+  // Only-OR query -> no facts.
   {
     BitLSMQuery q(std::vector<bit_lsm::OrClause>{
         {{0, CompareOp::EQUAL, std::string("a")},
          {0, CompareOp::EQUAL, std::string("b")}}});
     assert(ExtractFacts(q, opts).empty());
   }
-  // 4. ChooseTopK: sort asc by est, stable on ties; limit<=0 or >=n keeps all.
+  // ChooseTopK: sort asc by est, stable on ties. limit<=0 or >=n keeps all.
   {
     std::vector<SAIFact> f(4);
     f[0].est = 50; f[1].est = 10; f[2].est = 50; f[3].est = 5;
     auto k2 = ChooseTopK(f, 2);
     assert((k2 == std::vector<uint32_t>{3, 1}));
     auto k0 = ChooseTopK(f, 0);
-    assert((k0 == std::vector<uint32_t>{3, 1, 0, 2}));  // stable: 0 before 2
+    assert((k0 == std::vector<uint32_t>{3, 1, 0, 2}));
     auto k9 = ChooseTopK(f, 9);
     assert(k9.size() == 4);
     auto k1 = ChooseTopK(f, 1);

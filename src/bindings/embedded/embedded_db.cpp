@@ -1,6 +1,4 @@
-// Corresponds to BitLSM's BitLSM wrapper (bit_lsm.cpp ctor/Put/NewIterator/dtor);
-// ported, SABIFactory replaced with EmbeddedIndexFactory,
-// Put uses EmbeddedCodec::Encode instead of BitLSM's EncodeValue/PutBatch.
+// Corresponds to BitLSM's BitLSM wrapper.
 
 #include "embedded_db.h"
 
@@ -29,7 +27,6 @@ EmbeddedDB::EmbeddedDB(const string& db_path,
   rocksdb_options_ = rocksdb_options;
 
   BlockBasedTableOptions opts = table_options;
-  // Install EmbeddedIndexFactory instead of SABIFactory
   opts.user_defined_index_factory =
       make_shared<EmbeddedIndexFactory>(bit_lsm_options_, bloom_bits_);
   rocksdb_options_.table_factory.reset(NewBlockBasedTableFactory(opts));
@@ -45,7 +42,6 @@ EmbeddedDB::EmbeddedDB(const string& db_path,
 
 EmbeddedDB::~EmbeddedDB() {
   Status s;
-  // Close DB gracefully
   for (auto handle : cf_handles_) db_->DestroyColumnFamilyHandle(handle);
   WaitForCompactOptions wait_for_compact_options = WaitForCompactOptions();
   wait_for_compact_options.close_db = true;
@@ -57,15 +53,12 @@ EmbeddedDB::~EmbeddedDB() {
 
 Status EmbeddedDB::Put(const string& pk, const vector<Attr>& attrs,
                        const string& payload) {
-  // 1. Validate # of indexed attrs (parity with BitLSM::Put)
   if (attrs.size() != bit_lsm_options_.attr_num) {
     return Status::InvalidArgument(
         "The number of attrs does not match with db configuration.");
   }
 
-  // 2. Use EmbeddedCodec::Encode instead of BitLSM's EncodeValue/PutBatch.
-  //    Reuse the buffer across calls (thread_local for concurrent Put safety) so
-  //    the hot path stays allocation-free, matching BitLSM::Put.
+  // Buffer reused across calls, thread_local for concurrent Put.
   thread_local std::string serialized_value_buf;
   EmbeddedCodec::Encode(layout_, attrs, payload, serialized_value_buf);
   return db_->Put(WriteOptions(), pk, serialized_value_buf);
@@ -73,13 +66,11 @@ Status EmbeddedDB::Put(const string& pk, const vector<Attr>& attrs,
 
 unique_ptr<EmbeddedIterator> EmbeddedDB::NewIterator(
     bit_lsm::BitLSMQuery& query) {
-  // Invalid queries get nullptr; callers needing the reason call Validate
+  // Invalid queries get nullptr. Callers needing the reason call Validate
   // directly.
   if (!query.Validate(bit_lsm_options_).ok()) return nullptr;
 
-  // Sort conditions within each OR clause by attr_idx so same-attr conditions
-  // are adjacent — guarantees EmbeddedCodec::Evaluate's per-clause decode cache
-  // hits. (Copied from bit_lsm.cpp:96-104.)
+  // Sort each clause by attr_idx. Same-attribute conditions must be adjacent.
   for (auto& clause : query.clause_groups) {
     std::sort(clause.begin(), clause.end(),
               [](const bit_lsm::QueryCondition& a,

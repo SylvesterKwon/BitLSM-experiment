@@ -1,21 +1,9 @@
 #pragma once
-// BitLSM with global (oracle) bin boundaries: the ablation arm for local
-// binning. Not a system of its own -- the same BitLSM with one input to the
-// SABI builder changed. See global_bins/global_sabi_builder.h.
-//
-// The core opens every column family with its own SABIFactory, so the builder
-// cannot be swapped under bit_lsm::BitLSM. The binding therefore has two
-// modes, chosen by --bin_policy:
-//   build (--bin_policy <file>): a plain RocksDB DB opened with BitLSM's own
-//     options and a GlobalSABIFactory; Put encodes rows exactly as
-//     BitLSM::Put does. Close records the live SST set.
-//   query (no --bin_policy): the unmodified bit_lsm::BitLSM, exactly as
-//     BitLSMBinding opens it. The SSTs carry ordinary v8 SABI blobs, so every
-//     read goes through the core reader and iterators.
-// Opening under BitLSM runs the core builder on any flush or compaction, which
-// would silently rewrite SSTs with local bins. Query mode therefore checks the
-// live SST set against the recorded one at Open and at Close and aborts on any
-// difference.
+// BitLSM-Global, BitLSM with oracle (global) bin boundaries from global_bins/.
+// With --bin_policy <file> the DB is built through rocksdb::DB with BitLSM's
+// options and a GlobalSABIFactory. Without it, bit_lsm::BitLSM queries the DB.
+// A flush or compaction under bit_lsm::BitLSM would rewrite SSTs with local
+// bins, so the live SST set is checked at Open and Close.
 #include <memory>
 #include <string>
 

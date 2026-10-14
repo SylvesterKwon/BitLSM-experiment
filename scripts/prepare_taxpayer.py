@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Download (Zenodo, md5-verified) + prepare + pin the Taxpayer data.
+"""Download from Zenodo, md5-verify, prepare and pin the Public BI Taxpayer data.
 
-Explicit by design: the harness' verify_data() never downloads. Re-running
-with an existing MANIFEST verifies against the pin instead of re-pinning
-(frozen procurement — see workloads/sql/publicbi_taxpayer/README.md).
+verify_data() does not download. This script is the only download path. With
+an existing MANIFEST it verifies against the pin and refuses to re-pin.
+Data source and query rewrite rules: README, Data section.
 
 Usage: python3 scripts/prepare_taxpayer.py [instance]   (default: 2)
 """

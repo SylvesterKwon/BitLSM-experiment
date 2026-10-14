@@ -33,7 +33,8 @@ static BitLSMOptions Opts(double rho) {
 int main() {
   std::string err;
 
-  // Uniform policy: 1/rho equal-width bins per kRange attr, categorical exact.
+  // Uniform policy. 1/rho equal-width bins per kRange attr, one bin per
+  // categorical value.
   BinPolicy p;
   assert(Binner::UniformPolicy(Opts(0.01), {0, 0.0, -100.0},
                                {0, 1000.0, 100.0}, {50, 0, 0}, &p, &err));
@@ -58,7 +59,7 @@ int main() {
     assert(b >= prev && b < 100);
     prev = b;
   }
-  // Out-of-range values land in an edge bin and are counted.
+  // Out-of-range values go to an edge bin and are counted.
   assert(binner->Bin(1, -1.0) == 0 && binner->clamped() == 1);
   assert(binner->Bin(1, 2000.0) == 99 && binner->clamped() == 2);
 
@@ -80,8 +81,7 @@ int main() {
   }
   std::filesystem::remove_all(dir);
 
-  // Refusals: another rho, another schema, a policy that groups categorical
-  // values.
+  // Refusals: another rho, another schema, a policy that groups values.
   assert(!Binner::FromPolicy(std::make_shared<BinPolicy>(p), Opts(0.001),
                              &err) &&
          !err.empty());
@@ -95,13 +95,12 @@ int main() {
       grouped.binning_policy[0]) = {{"a", 0}, {"b", 1}, {"c", 1}};
   assert(!Binner::FromPolicy(std::make_shared<BinPolicy>(grouped), Opts(0.01),
                              &err));
-  // A cardinality above 1/rho would have been grouped by the SABI greedy.
+  // UniformPolicy refuses a cardinality above 1/rho.
   BinPolicy too_many;
   assert(!Binner::UniformPolicy(Opts(0.01), {0, 0.0, 0.0}, {0, 1.0, 1.0},
                                 {101, 0, 0}, &too_many, &err));
 
-  // A loaded (equi-depth style) policy bins by "boundaries <= value, minus
-  // one".
+  // Uneven loaded boundaries bin by (boundaries <= value) - 1.
   BinPolicy depth = p;
   bit_lsm::BytesList bounds;
   for (double b : {0.0, 1.0, 2.0, 10.0, 100.0})  // 4 uneven bins

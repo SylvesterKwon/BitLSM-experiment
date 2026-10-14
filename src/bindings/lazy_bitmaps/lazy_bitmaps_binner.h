@@ -1,24 +1,10 @@
 #pragma once
-// Bin assignment for Lazy Bitmaps: BitLSM's binning rule with global (oracle)
-// boundaries, so the comparison with BitLSM isolates where the bitmap lives.
-//
-// kRange attributes take the bin of BitLSM-Global's BinPolicy: boundaries in
-// SABI's memcmp domain (the value's okey in 8-byte big-endian), bin = number
-// of boundaries <= value, minus one -- sabi_builder.cpp's rule. Boundaries
-// ascend and the okey encoding preserves order, so bin ids ascend with the
-// value and a range predicate is one contiguous key span in lazy_bitmaps.
-// kEquality attributes are exact (one bitmap per distinct value, the key is
-// the value itself), which is what the policy holds whenever an attribute's
-// cardinality fits its bin budget; a policy that groups values is refused.
-//
-// Two policy sources, one lookup:
-//   - taxi: the file global_bin_policy writes (--bin_policy), the same file
-//     bitlsm-global builds with;
-//   - synthetic: equal-width boundaries over the schema's [min, max]. The
-//     benchmark draws values uniformly, so equal-width is equi-depth, and with
-//     equal query weights the SABI greedy hands every attribute 1/rho bins.
-// The policy in force is saved next to the DB (kSidecar), so a reopen for
-// queries needs neither flag.
+// Bin assignment for the Lazy Bitmaps baseline, BitLSM's binning rule with
+// global (oracle) boundaries. kRange boundaries are 8-byte big-endian okeys,
+// bin = (boundaries <= value) - 1. kEquality is one bitmap per distinct value.
+// A policy that groups values is refused. The policy is a global_bin_policy
+// file or equal-width bins over the schema's [min, max]. The one in force is
+// saved beside the DB as kSidecar. A reopen needs no flag.
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -40,10 +26,9 @@ class Binner {
       std::shared_ptr<const global_bins::BinPolicy> policy,
       const bit_lsm::BitLSMOptions& opts, std::string* error);
 
-  // Synthetic policy: round(1/rho) equal-width bins per kRange attribute over
-  // [range_min, range_max]; kEquality attributes exact (bitmap_nums =
-  // cardinality). Fails on a cardinality above 1/rho, where the SABI greedy
-  // would have grouped values.
+  // Synthetic policy. round(1/rho) equal-width bins per kRange attribute over
+  // [range_min, range_max]. kEquality bitmap_nums = cardinality. Fails on a
+  // cardinality above 1/rho.
   static bool UniformPolicy(const bit_lsm::BitLSMOptions& opts,
                             const std::vector<double>& range_min,
                             const std::vector<double>& range_max,
@@ -51,9 +36,8 @@ class Binner {
                             global_bins::BinPolicy* out, std::string* error);
 
   uint32_t Bins(uint32_t attr) const { return policy_->bitmap_nums[attr]; }
-  // Bin of v under attr's boundaries (kRange only). A value outside the first
-  // and last boundary lands in the edge bin and is counted in clamped(); with
-  // an oracle policy that only happens to values an update workload brings in.
+  // Bin of v, kRange only. A value outside the boundaries goes to the edge bin
+  // and is counted in clamped().
   uint32_t Bin(uint32_t attr, double v) const;
   uint64_t clamped() const { return clamped_.load(std::memory_order_relaxed); }
   const global_bins::BinPolicy& policy() const { return *policy_; }

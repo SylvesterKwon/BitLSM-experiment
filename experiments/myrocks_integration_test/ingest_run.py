@@ -1,26 +1,13 @@
 #!/usr/bin/env python3
-"""MyRocks integration test — row-level ingest sweep (H4, harness plan §5.5).
+"""MyRocks integration test, row-level ingest sweep.
 
-Measures per-row index maintenance cost: N writer processes stream real
-flat-file rows as individual INSERT statements (autocommit, c-ext +
-prepared — client ceiling verified 2.5x above the fastest engine) into a
-fresh throwaway datadir per run. Maintenance cost is isolated by
-subtracting the same engine's PK-only (std) run.
+N writer processes stream the flat file as autocommit prepared INSERTs into a
+fresh datadir per run. The same engine's PK-only (std) run isolates the index
+cost. Server settings mirror the read benchmark (unified 1G cache, direct I/O).
+Both engines get flush_log_at_trx_commit=0. An asymmetric flush setting leaves
+the LSM engines fsync-bound. The persist step is inside the timed window.
 
-Server settings mirror the read benchmark (D7: unified 1G cache, direct
-I/O) extended symmetrically to the write path: BOTH engines get
-flush_log_at_trx_commit=0 — an asymmetric flush setting turns the LSM
-engines fsync-bound (~142 rows/s) and masks everything.
-
-Per run: fresh datadir -> DDL -> N writers over disjoint row ranges ->
-persist what is still in memory -> aggregate rows/s + write-amplification
-counters + per-writer checkpoint timeline -> drop datadir.
-
-The persist step is inside the timed window. Closing it at the last INSERT
-leaves rows the engine has not written out, which favours whichever engine
-defers more -- the LSM ones, the ones being argued for. The counters are the
-stronger answer to that question anyway: they are timing-free, so where the
-window closes cannot be argued with.
+Requires build_kind=release.
 
 Usage:
     python3 experiments/myrocks_integration_test/ingest_run.py exp_set/<params>.json [options]
@@ -56,41 +43,23 @@ CSV_FIELDS = [
 
 CHECKPOINT_ROWS = 10_000
 
-# Calibrated constants, not experiment variables (parameter registry §7).
-#
-# WRITERS: a single writer measures the CLIENT, not the engine. The connector
-# costs ~42us/row (measured against BLACKHOLE), i.e. one process tops out near
-# 23.7k rows/s, and at N=1 that tax was ~63% of the fastest layout's per-row
-# time — which compresses exactly the differences we are after: the InnoDB-SK
-# penalty reads 6.3x at N=1 but 19.1x at N=8 (probe, results/20260719_1553_*).
-# With 8 processes aggregate client capacity (~190k rows/s) is far above the
-# best engine (58.7k), so the server is the bottleneck. Not higher because
-# client and server share one HOST — 8 was the saturation point on a 12-core
-# machine. HOST-SPECIFIC: on a different core count this has to be re-derived
-# (sweep N over {1,2,4,8,...} on the myrocks/std identity and take the knee).
-# Disclose both edges: the LSM engines were still rising at 8 (+36% from 4) so
-# their write cost is a lower bound, while InnoDB already peaked at N=4
-# (std 14.2k -> 13.9k), so 8 does not handicap it.
+# Calibrated constants. 8 writers is where the server becomes the bottleneck
+# with client and server sharing one 12-core host. On another core count,
+# sweep N over {1,2,4,8,...} on the myrocks/std identity and take the knee.
 WRITERS = 8
-ROWS = "all"  # the whole table: index maintenance has to grow with the tree
+ROWS = "all"  # index maintenance has to grow with the tree
 
 
 def writer_proc(socket, database, data_path, start, count, report_path,
                 config, table):
-    """One writer: stream rows [start, start+count) of the data file as
-    individual prepared INSERTs, autocommit each. Checkpoints
-    (wallclock, rows_done) every CHECKPOINT_ROWS for the timeline."""
+    """Stream rows [start, start+count) of the data file as prepared
+    autocommit INSERTs. Writes (wallclock, rows_done) to report_path every
+    CHECKPOINT_ROWS."""
     import mysql.connector
-    # Rebuilt in the child: Workload objects are cheap and this keeps the
-    # process boundary free of pickling assumptions.
+    # Rebuilt in the child to avoid pickling it.
     workload = make_workload(config)
-    # Both halves are needed for the byte-for-byte passthrough load_sql gets
-    # from CHARACTER SET latin1, and neither works alone: parse_row hands over
-    # bytes so no value is re-encoded, and the session charset must be latin1
-    # or the server rejects the parameter outright ("Conversion from collation
-    # utf8mb4_0900_ai_ci into latin1_swedish_ci impossible"). Taxpayer carries
-    # 14 rows of non-ASCII bytes (first at line 2144650) that killed every
-    # writer reaching them; verified byte-identical on all 14 after the fix.
+    # latin1 session plus raw bytes from parse_row. Non-ASCII rows need both
+    # for byte-for-byte passthrough.
     conn = mysql.connector.connect(unix_socket=socket, user="root",
                                    password="", database=database,
                                    charset="latin1", use_pure=False)
@@ -101,8 +70,7 @@ def writer_proc(socket, database, data_path, start, count, report_path,
     ph = ", ".join(["%s"] * len(insert_cols))
     sql = f"INSERT INTO {table} ({cols}) VALUES ({ph})"
     done = 0
-    # Binary: decoding to str and letting the client re-encode corrupts the
-    # bytes even under a latin1 session (0xEF arrives as 0xC3 0xAF).
+    # Binary. A str round trip re-encodes non-ASCII bytes even under a latin1 session.
     with open(report_path, "w") as rep, open(data_path, "rb") as f:
         for _ in range(start):
             next(f)
@@ -118,15 +86,14 @@ def writer_proc(socket, database, data_path, start, count, report_path,
 
 
 def shuffled_copy(workload, seed: int) -> str:
-    """Materialize (once) a deterministically shuffled copy of the flat
-    file next to it; identity = (flat file, seed)."""
+    """Materialize a shuffled copy of the flat file next to it, keyed by
+    (flat file, seed)."""
     import random
     src = workload.data_file(workload.tables()[0])
     path = f"{src}.shuffled.s{seed}"
     if os.path.exists(path):
         return path
-    # Binary throughout: writer_proc reads this file with open(..., "rb"), and
-    # a text-mode round trip would not survive the non-ASCII rows.
+    # Binary, for the non-ASCII rows.
     with open(src, "rb") as f:
         lines = f.readlines()
     random.Random(seed).shuffle(lines)
@@ -138,17 +105,10 @@ def shuffled_copy(workload, seed: int) -> str:
 
 
 def _server_cpu(pid: int) -> float:
-    """CPU time mysqld itself consumed, user+system, in seconds.
+    """CPU time of mysqld, user+system, in seconds.
 
-    Summed over every thread in the process, so this exceeds wall clock on a
-    busy multicore run (~55 CPU-seconds in 12 wall seconds here) -- that is the
-    metric behaving correctly, not a bug.
-
-    Wall clock also contains the Python connector, which costs ~44us/row and
-    was 44% of an ingest run's wall clock here -- a term shared by every cell,
-    so it dilutes every ratio between them. It is harness, not system under
-    test. Server CPU drops it (separate process) while keeping the SQL layer,
-    which is part of what an SQL-level integration measures.
+    Summed over every thread, so it can exceed wall clock. Excludes the Python
+    connector.
     """
     with open(f"/proc/{pid}/stat") as f:
         fields = f.read().rsplit(")", 1)[1].split()
@@ -170,21 +130,16 @@ INNODB_COUNTERS = ("Innodb_data_written", "Innodb_os_log_written")
 
 
 def persist_now(cur, engine, timeout=600.0):
-    """Push what the engine is still holding in memory out to storage.
+    """Flush what the engine still holds in memory to storage.
 
-    Without this the window closes with rows the engine has not written yet,
-    which flatters whichever engine defers more -- the LSM ones, i.e. exactly
-    the ones under test. Measured at 2M rows this is ~8% of the engine's write
-    bytes for RocksDB. Forcing a FULL compaction instead would overshoot just
-    as badly in the other direction: it writes work steady state never does.
+    Keeps deferred writes inside the timed window. A full compaction would
+    do work steady state never does.
     """
     if engine in ("myrocks", "bitlsm"):
         cur.execute("SET GLOBAL rocksdb_force_flush_memtable_now = 1")
         return
-    # InnoDB defers through the buffer pool instead of a memtable, so the
-    # symmetric step is to drain the dirty pages. There is no flush-now
-    # statement outside debug builds; dropping the dirty-page target makes the
-    # page cleaner do it.
+    # InnoDB has no flush-now statement outside debug builds. Drop the
+    # dirty-page target and let the cleaner drain.
     cur.execute("SELECT @@innodb_max_dirty_pages_pct")
     prev = cur.fetchone()[0]
     cur.execute("SET GLOBAL innodb_max_dirty_pages_pct = 0")
@@ -198,7 +153,7 @@ def persist_now(cur, engine, timeout=600.0):
             if dirty < 100:
                 return
             stable = stable + 1 if dirty == last else 0
-            if stable >= 20:      # 5s with no progress: the rest is churn
+            if stable >= 20:      # 5s with no progress
                 return
             last = dirty
             time.sleep(0.25)
@@ -219,7 +174,7 @@ def _dir_bytes(path: str) -> int:
 
 def run_one(workload, config, table, engine, layout, n_writers, n_rows,
             data_path, build_kind, out_dir, tag, profile):
-    """One ingest run on a throwaway datadir; returns the result row."""
+    """One ingest run on a throwaway datadir. Returns the result row."""
     datadir = os.path.join(DB_BASE, f"ingest-{workload.name}-{tag}")
     if os.path.exists(datadir):
         shutil.rmtree(datadir)
@@ -258,7 +213,7 @@ def run_one(workload, config, table, engine, layout, n_writers, n_rows,
                 p.join()
                 if p.exitcode != 0:
                     raise RuntimeError(f"writer exited {p.exitcode} ({tag})")
-            # Inside the window on purpose -- see persist_now().
+            # Inside the timed window. See persist_now().
             persist_now(cur, engine)
             seconds = time.time() - t0
             server_cpu = _server_cpu(srv.proc.pid) - cpu0
@@ -288,7 +243,7 @@ def run_one(workload, config, table, engine, layout, n_writers, n_rows,
             conn.close()
             binfo = srv.build_info()
             args_hash = srv.args_hash()
-        # measured after clean shutdown, natural (uncompacted) resting state
+        # measured after shutdown, uncompacted
         db_bytes = _dir_bytes(datadir)
     finally:
         if os.path.exists(datadir):
@@ -298,19 +253,16 @@ def run_one(workload, config, table, engine, layout, n_writers, n_rows,
         "engine": engine, "index_layout": layout, "writers": n_writers,
         "rows": n_rows, "seconds": round(seconds, 1),
         "rows_per_sec": round(n_rows / seconds, 1),
-        # Client-free view of the same run; see _server_cpu().
+        # Excludes the client. See _server_cpu().
         "server_cpu_seconds": round(server_cpu, 2),
         "server_cpu_us_per_row": round(server_cpu / n_rows * 1e6, 2),
         "db_bytes": db_bytes,
-        # Physical bytes the engine actually wrote, split data vs log. Unlike
-        # throughput these are counters, so they carry no timing noise and no
-        # argument about where the window closes -- the answer to "did you
-        # include compaction?" lives here. write_amp is the LSM convention
-        # (physical / user bytes); InnoDB publishes no user-bytes counter, so
-        # data_bytes_per_row is the column that compares across engines.
+        # Physical bytes the engine wrote. Data is flush plus compaction.
         "data_write_bytes": data_w,
         "log_write_bytes": log_w,
         "logical_write_bytes": logical_w,
+        # write_amp = physical / user bytes. InnoDB has no user-bytes counter,
+        # so data_bytes_per_row is the cross-engine column.
         "write_amp": (round(data_w / logical_w, 3)
                       if logical_w else None),
         "data_bytes_per_row": round(data_w / n_rows, 1),

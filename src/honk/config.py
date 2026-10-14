@@ -62,18 +62,16 @@ class WorkloadConfig:
     dataset: list[str]
     seed: int
     phases: list[Phase]
-    # PK scheme: "uuid" (random, uncorrelated) or "ulid" (time-ordered from
-    # tpep_pickup_datetime -> PK-correlated with pickup time). REQUIRED — no
-    # default; the two regimes build different DBs.
+    # "uuid" or "ulid", see pk.py. No default: the two modes build
+    # different DBs.
     pk_mode: str
-    # Shuffle the dataset (seeded) before consuming, so insertion order is
-    # decoupled from the PK -> realistic random-write LSM stress regardless of
-    # pk_mode. Recommended True for the ulid variant.
+    # Seeded shuffle before consuming. Decouples insertion order from the
+    # PK. Recommended for ulid.
     shuffle: bool = False
 
     @property
     def total_write_rows(self) -> int:
-        """Total rows consumed across all phases (writes + updates)."""
+        """Rows consumed across all phases, writes plus updates."""
         total = 0
         for p in self.phases:
             if isinstance(p, (WriteOnlyPhase, MixedPhase)):
@@ -98,7 +96,6 @@ def _expand_queries(raw_queries: list[dict]) -> list[ExpandedQueryBlock]:
         target_selectivity_percent = q.get("target_selectivity_percent")
         window = q.get("window")
 
-        # Identify list-valued expansion params
         expand_params: dict[str, list] = {}
         for key in EXPAND_FIELDS:
             val = q.get(key)
@@ -280,7 +277,7 @@ def load_config(path: str) -> WorkloadConfig:
 
 
 def resolve_rows(config: WorkloadConfig, available_rows: int) -> None:
-    """Fill in None rows with available_rows (entire dataset)."""
+    """Fill in None rows with available_rows."""
     for p in config.phases:
         if isinstance(p, (WriteOnlyPhase, MixedPhase)) and p.rows is None:
             p.rows = available_rows

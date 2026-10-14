@@ -56,23 +56,17 @@ def _attr_slot(attr_count_field: str):
 
 
 def load_final_rows(csv_path: str):
-    """Load final row (with db_size_bytes) per run, aligned to SCHEMAS.
+    """Load each run's final row, the one carrying db_size_bytes, aligned to SCHEMAS.
 
-    A CSV carrying an `attr_count` column pins each run to its x position, so a
-    resumed (--start-from) or method-filtered sweep still lands right. Older
-    CSVs have no such column and are read positionally, the way they were
-    written. Absent runs become NaN and simply do not draw.
-    time_ms is the Put loop plus the post-ingest drain (drain_ms) when the CSV
-    records one, so methods that build their index in flush/compaction are
-    charged for it; older CSVs without drain_ms fall back to the Put loop.
-    Returns {method: [(time_ms, records, db_size_bytes), ...]}.
+    Rows are placed by attr_count when the column exists, else positionally.
+    time_ms is the Put loop plus drain_ms when present. Returns
+    {method: [(time_ms, records, db_size_bytes)]}.
     """
     data: dict[str, list[tuple[float, int, int]]] = {}
     with open(csv_path, newline="") as f:
-        # Handle possible CR line endings
         content = f.read().replace("\r\n", "\n").replace("\r", "\n")
     reader = csv.DictReader(content.strip().splitlines())
-    keyed = reader.fieldnames is not None and "attr_count" in reader.fieldnames
+    keyed =reader.fieldnames is not None and "attr_count" in reader.fieldnames
     for row in reader:
         db_bytes = row.get("db_size_bytes", "").strip()
         if not db_bytes:
@@ -109,7 +103,7 @@ def load_timeseries(csv_path: str):
         records = int(row["records_written"])
         if method not in series:
             series[method] = [[]]
-        # Detect new run: records_written decreased or equal to previous with db_size
+        # A non-increasing records_written starts a new run.
         cur_run = series[method][-1]
         if cur_run and records <= cur_run[-1][1]:
             series[method].append([])
@@ -133,7 +127,7 @@ def color_for(method):
 
 
 def plot_db_size(data, output_dir):
-    """Bar chart: DB size (GiB) per method per schema."""
+    """Bar chart of DB size (GiB) per method per schema."""
     methods = get_ordered_methods(data.keys())
 
     fig, ax = plt.subplots(figsize=(7, 7 * 0.618))
@@ -175,7 +169,7 @@ def plot_db_size(data, output_dir):
 
 
 def plot_write_time(data, output_dir):
-    """Bar chart: ingest time (seconds) per method per schema."""
+    """Bar chart of ingest time (seconds) per method per schema."""
     methods = get_ordered_methods(data.keys())
 
     fig, ax = plt.subplots(figsize=(7, 7 * 0.618))
@@ -217,7 +211,7 @@ def plot_write_time(data, output_dir):
 
 
 def plot_normalized(data, output_dir):
-    """Two-column figure: DB size and ingest time normalized to no-index."""
+    """DB size and ingest time normalized to no-index, two panels."""
     methods = get_ordered_methods(data.keys())
     if "no-index" not in data:
         print("Skipping normalized plot: no-index data missing.")
@@ -279,7 +273,7 @@ def plot_normalized(data, output_dir):
 
 
 def plot_write_throughput(timeseries, schema_idx, output_dir):
-    """Line chart: write throughput (records/sec) over time for one schema."""
+    """Write throughput (records/sec) over time for one schema."""
     schema = SCHEMAS[schema_idx]
     methods = get_ordered_methods(timeseries.keys())
 
@@ -292,7 +286,6 @@ def plot_write_throughput(timeseries, schema_idx, output_dir):
         points = runs[schema_idx]
         times_sec = np.array([p[0] / 1000 for p in points])
         records = np.array([p[1] for p in points])
-        # Instantaneous throughput between checkpoints
         dt = np.diff(times_sec)
         dr = np.diff(records)
         throughput = dr / dt  # records/sec

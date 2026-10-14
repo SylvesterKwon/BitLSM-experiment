@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
 """Per-query speedup over conventional secondary indexes, one bar per cell.
 
-The form follows what this literature uses for a fixed benchmark of 13-22
-queries: every query gets its own group of bars, the geometric mean is
-appended as a final group rather than replacing the per-query detail, and a
-ratio axis is drawn on a log scale with an explicit 1x line.
-
-Ratio, not absolute latency, for a reason the axis forces: cold latencies here
-span four orders of magnitude within one workload, and absolute numbers in
-this literature are always drawn on a linear axis, which that range makes
-unreadable. Ratios compress to a range a log axis reads well, and the paired
-design makes them the honest statistic anyway -- every cell runs the same
-query, so dividing removes the query's own difficulty.
-
-The baseline is the same engine carrying conventional per-column secondary
-indexes: the configuration you would build without a bitmap index, holding
-engine, data and server settings fixed so the index scheme is the only
-variable.
-
-Under each query, its selectivity (matching rows / table rows) from the cached
-ground truth. Bars that run off the top are clipped with their true value
-printed above, which is what most papers here do with an outlier.
+One group of bars per query, plus a geometric-mean group at the end. The
+ratio axis is log-scaled with a 1x line. The baseline is MyRocks with
+per-column secondary indexes. Under each query, its selectivity (matching
+rows / table rows) from the cached ground truth. Bars above the clip are
+clipped with the value printed above.
 
 Usage:
     python3 experiments/myrocks_integration_test/plot_query_speedup.py <result_dir> [<result_dir> ...]
@@ -57,8 +42,7 @@ CELLS = [
      "InnoDB: composite", "#6A5A8A"),
 ]
 
-# A bar this far above the bulk is clipped and labelled rather than allowed to
-# set the axis for everything else.
+# Bars above this are clipped and labelled.
 CLIP_PERCENTILE = 0.92
 CLIP_HEADROOM = 1.6
 
@@ -96,8 +80,8 @@ def selectivities(workload):
         w = make_workload(cfg)
         total = w.EXPECTED_TOTAL_ROWS
         if not total:
-            # Generated workloads only carry the canonical count at SF1; the
-            # sidecar written beside the generated file has the real one.
+            # Generated workloads carry the canonical count only at SF1. The
+            # sidecar beside the generated file has the row count.
             meta = getattr(w, "flat_path", "") + ".meta.json"
             if os.path.isfile(meta):
                 total = json.load(open(meta)).get("rows")
@@ -107,12 +91,12 @@ def selectivities(workload):
 
 
 def short(query_id):
-    """ssbflat_q1_1 -> Q1.1 ; pbitax_q01 -> Q01"""
+    """ssbflat_q1_1 -> Q1.1, pbitax_q01 -> Q01."""
     return "Q" + query_id.rsplit("_q", 1)[-1].replace("_", ".")
 
 
 def clip_at(values):
-    """Where to cut the axis, or None when nothing runs away from the bulk."""
+    """Where to cut the axis, or None without outliers."""
     vals = sorted(values)
     if len(vals) < 6:
         return None
@@ -150,8 +134,7 @@ def panel(ax, cells, queries, sel, ylabel):
         ax.bar(xs, ys, width=width, color=colour, label=label, linewidth=0,
                zorder=3)
         for x, v in over:
-            # Adjacent clipped bars would stack their labels on top of each
-            # other; step them by series so all stay readable.
+            # Labels stepped by series so adjacent clipped bars do not overlap.
             ax.annotate(f"{v:,.0f}x", (x, cap), textcoords="offset points",
                         xytext=(0, 2 + 11 * i), ha="center", fontsize=4.2,
                         color=colour, rotation=90, zorder=6)
@@ -161,7 +144,7 @@ def panel(ax, cells, queries, sel, ylabel):
     if cap:
         ax.set_ylim(top=cap * 1.02)
         ax.margins(y=0.28)
-    # The GM group is a summary, not another query: separate it with a rule.
+    # Rule between the queries and the GM group.
     ax.axvline(len(queries) - 0.5, color="#999", lw=0.5, zorder=2)
     ax.set_xlim(-0.6, len(slots) - 0.4)
     ax.set_xticks(range(len(slots)))

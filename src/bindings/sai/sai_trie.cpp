@@ -19,7 +19,7 @@ struct Node {
   std::map<uint8_t, std::unique_ptr<Node>> children;
 };
 
-// Post-order DFS: children serialized before the parent so child offsets are known.
+// Post-order DFS, children before the parent so child offsets are known.
 uint32_t Serialize(const Node& n, std::string& out, size_t region_base) {
   std::vector<std::pair<uint8_t, uint32_t>> child_offs;
   child_offs.reserve(n.children.size());
@@ -66,7 +66,7 @@ bool TrieLookup(const char* region, std::string_view term, TrieEntry& e) {
     const char* q = p + 1 + (has_value ? 8 : 0);
     const uint16_t nch = GetU16(q);
     q += 2;
-    // Linear scan of the sorted (byte, off) child list; fan-out is small.
+    // Linear scan of the sorted (byte, off) child list. Fan-out is small.
     const char* found = nullptr;
     for (uint16_t i = 0; i < nch; ++i) {
       const uint8_t cb = static_cast<uint8_t>(q[i * 5]);

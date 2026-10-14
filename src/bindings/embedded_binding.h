@@ -6,12 +6,12 @@
 
 namespace experiment {
 
+// Per-Block Filters baseline (Qader et al., SIGMOD 2018): per data block, a
+// Bloom filter per categorical attribute and a zone map per continuous one,
+// embedded in each SSTable.
 class EmbeddedBinding : public Binding {
   std::unique_ptr<embedded::EmbeddedDB> db_;
-  // de facto standard bits-per-key (~1% false positive), matching LevelDB/
-  // RocksDB and si_ck_binding's NewBloomFilterPolicy(10). FP depends on the
-  // bits-per-key ratio, not the set size, so this is set-size-independent.
-  // (Qader 2018 used 100, retained as a sweepable point via --bloom_bits.)
+  // bits/key, ~1% false positives, the RocksDB default. Sweep via --bloom_bits.
   uint32_t bloom_bits_ = 10;
   uint32_t scan_prefetch_depth_ = 0;
   bool ondemand_index_ = false;

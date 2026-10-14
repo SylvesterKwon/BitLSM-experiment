@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Reduce a budget-sweep result directory to one tidy CSV.
 
-The per-query logs are the source of truth, but a writing agent needs a table
-it can read without re-deriving statistics from 84 files. This emits one row
-per (c, budget, method) carrying exactly the numbers the figures plot, using
-the same statistics they use, so prose and figures cannot disagree.
+One row per (c, budget, method), with the statistics the figures use.
 
 Usage:
     python3 experiments/memory_pressure/summarize.py <result_dir>
@@ -22,8 +19,7 @@ BUDGET_DIR = re.compile(r"^mb(\d+)$")
 FILE_PATTERN = re.compile(
     r"^read_seq_sel([\d.]+)_k(\d+)_r(\d+)_(.+)_read_log\.csv$")
 
-# Budget 0 is the unbounded anchor: index blocks are pinned on the heap
-# outside any cache, which is a different mechanism, not a larger budget.
+# Budget 0 is unbounded. Index blocks are on the heap outside any cache.
 UNBOUNDED = 0
 
 
@@ -36,18 +32,14 @@ def summarize_run(path):
     idx = [float(r["idx_read_mb"]) for r in rows]
     data = [max(0.0, float(r["disk_read_mb"]) - float(r["idx_read_mb"]))
             for r in rows]
-    # Present only in runs made with the CPU instrumentation; older result
-    # directories are summarised without these columns rather than with zeros,
-    # which would read as "no CPU time" instead of "not measured".
+    # CPU columns are optional. Absent means not measured.
     has_cpu = "cpu_user_ms" in rows[0]
     if has_cpu:
         cpu = [float(r["cpu_user_ms"]) + float(r["cpu_sys_ms"]) for r in rows]
-        # Wall clock a query did not spend on a CPU. io_uring completions do
-        # not burn CPU while outstanding, so on an otherwise idle machine this
-        # is device wait.
+        # Wall clock not spent on a CPU. On an idle machine this is device wait.
         io_wait = [max(0.0, w - c) for w, c in zip(lat, cpu)]
-    # honk_player writes these columns in every run but fills them only under
-    # EXP_CACHE_STATS; without it they are all zero, which means not measured.
+    # honk_player fills these columns only under EXP_CACHE_STATS. All zero
+    # means not measured.
     has_blocks = "dataudi_miss" in rows[0] and any(
         int(r["dataudi_miss"]) or int(r["dataudi_hit"]) or int(r["keyidx_hit"])
         or int(r["keyidx_miss"]) for r in rows)
@@ -114,11 +106,7 @@ def collect(result_dir):
 
 
 def add_speedups(rows):
-    """Attach, per cell, the ratio of the best baseline to BitLSM.
-
-    'Best' means the fastest baseline in that cell, so the speedup is always
-    measured against the strongest configuration the baseline had available.
-    """
+    """Attach, per (c, budget) cell, the fastest baseline's median latency over BitLSM's."""
     by_cell = {}
     for r in rows:
         by_cell.setdefault((r["c"], r["budget_mb"]), []).append(r)

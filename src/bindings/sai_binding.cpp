@@ -62,9 +62,7 @@ void SAIBinding::Open(int argc, char* argv[], const std::string& db_path,
   scan_opts.ondemand_index = ondemand_index_;
   db_ = std::make_unique<sai::SAIDB>(db_path, scan_opts, rocksdb_options,
                                      table_options, intersection_limit_);
-  // Zero the process-wide blob-source counters so this run's totals (and the
-  // per-query deltas honk_player computes from them) don't carry noise from
-  // whatever touched them before this DB was opened.
+  // Process-wide counters. Zeroed at Open.
   ResetBlobSourceStats();
 }
 
@@ -82,8 +80,7 @@ ScanResult SAIBinding::Scan(BitLSMQuery& query) {
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();
-  // !Valid() alone only means "no more rows"; a non-OK status means the scan
-  // stopped on an error and `matched` is a partial count.
+  // The scan stopped on an error. `matched` is partial.
   rocksdb::Status s = iter->status();
   if (!s.ok()) {
     std::cerr << "[SAIBinding::Scan] scan failed: " << s.ToString() << "\n";
@@ -124,12 +121,8 @@ LsmStats SAIBinding::SampleLsmStats() {
 IndexIoStats SAIBinding::GetIndexIoStats() {
   BlobSourceStats s = GetBlobSourceStats();
   IndexIoStats out;
-  // Device reads issued: bulk span preads, extent-fetch preads, single-page
-  // preads, and the requests carried by batched MultiRead submissions (see
-  // blob_source.h -- page_misses alone mixes single-page and bulk-stretch
-  // misses and cannot be used here). A batch of N ranges counts as N reads,
-  // the same N preads the serial path would have issued for those pages, so
-  // the column keeps meaning "device read requests issued".
+  // Device reads are span preads, extent preads, single-page preads and the
+  // requests in batched MultiReads. page_misses counts pages, not preads.
   out.reads = s.span_reads + s.extent_misses + s.single_page_reads +
               s.batch_reads;
   out.bytes = s.bytes_read;

@@ -1,11 +1,8 @@
-// Pins the on-demand readers to the resident ones: both run over the same
-// blob bytes and must agree on every estimate and every posting set. The
-// on-demand path duplicates the decode logic (it fetches through a
-// BlobSource rather than dereferencing a materialised blob), and this test
-// is what keeps the two implementations from drifting. It also pins the
-// metadata-only reader's contract: everything it serves must be an owned
-// copy, so the raw blob can be freed (and here: scribbled) after
-// construction. Run: ./build/bin/sai_test_ondemand
+// Assert-based unit test for sai_ondemand. The on-demand and resident readers
+// run over the same blob bytes and must agree on every estimate and posting
+// set. The metadata-only reader must serve owned copies after the raw blob is
+// freed.
+// Run: ./build/bin/sai_test_ondemand
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -38,10 +35,8 @@ int main() {
   opts.attr_specs = {bit_lsm::AttrSpec(bit_lsm::IndexType::kEquality, bit_lsm::PhysicalType::kVarBinary, 0),
                      bit_lsm::AttrSpec(bit_lsm::IndexType::kRange, bit_lsm::PhysicalType::kFloat, 8)};
 
-  // Vocabulary of 40 terms so the trie has real depth and fan-out, and 40k
-  // rows so posting lists span many 128-posting blocks and the numeric index
-  // spans many 1024-value leaves -- the cases where on-demand reads differ
-  // most from a single materialised buffer.
+  // 40 terms and 40k rows. Posting lists span many 128-posting blocks and the
+  // numeric index many 1024-value leaves.
   std::vector<std::string> vocab;
   for (int i = 0; i < 40; ++i)
     vocab.push_back("term_" + std::to_string(i) + (i % 3 ? "x" : "yy"));
@@ -75,10 +70,8 @@ int main() {
   SAIIndexReader resident(blob, opts);
   assert(resident.RetainsIndexContents());
 
-  // Metadata-only reader over a DOOMED copy of the blob: constructed, then
-  // the copy is scribbled and freed, the way RocksDB frees the raw block
-  // right after construction on the metadata path. Everything the reader
-  // serves afterwards must come from owned copies.
+  // Metadata-only reader over a copy that is then overwritten and freed.
+  // RocksDB frees the raw block right after construction on the metadata path.
   std::vector<char> doomed(blob.data(), blob.data() + blob.size());
   SAIIndexReader* meta;
   {
@@ -90,8 +83,7 @@ int main() {
   doomed.clear();
   doomed.shrink_to_fit();
 
-  // 1. Directory matches what the resident reader parsed, after the blob the
-  // metadata reader was built over is gone.
+  // Directory matches the resident reader's after the source blob is gone.
   assert(meta->EntriesTotal() == resident.EntriesTotal());
   assert(meta->entry_count_psum == resident.entry_count_psum);
   assert(meta->RegionOffsets() == resident.RegionOffsets());
@@ -108,14 +100,8 @@ int main() {
   }
   delete meta;
 
-  // On-demand decode over the live blob, driven through the same fact-level
-  // entry points the metadata reader routes to (with a memory source standing
-  // in for the SST file).
-  // Wraps the memory source so the async pass can check what the readers
-  // ANNOUNCE through BlobSource::PrefetchRanges. A hint must never name bytes
-  // outside the blob (FileBlobSource would turn such a range into a read past
-  // the UDI extent, into another block's bytes), and the pass is only
-  // meaningful if the readers actually emit hints -- both are asserted.
+  // Memory source in place of the SST file. Records PrefetchRanges hints and
+  // asserts that none names bytes outside the blob.
   class CheckedMemBlobSource : public experiment::MemBlobSource {
    public:
     using experiment::MemBlobSource::MemBlobSource;
@@ -138,15 +124,11 @@ int main() {
     return OnDemandOpenCursor(&src, region_off, f);
   };
 
-  // Sections 2-4 run twice: once with the default cursor-local extent cap
-  // (bulk-fetched posting lists / summary arrays / boundary-leaf windows) and
-  // once with the cap forced to 0, which drives every cursor down the
-  // per-block fallback paths. The fuzzer is reseeded at the top of each pass
-  // so both passes cover literally identical ranges; both must agree with the
-  // oracle and the resident reader.
+  // The suite runs once per extent-cap setting, reseeded so every pass covers
+  // the same ranges. All must agree with the oracle and the resident reader.
   auto run_suite = [&]() {
   gen.seed(1234);
-  // 2. Categorical: same counts and same posting sets, present or absent.
+  // Categorical: same counts and posting sets, present or absent.
   for (const std::string& t : vocab) {
     SAIFact f;
     f.is_cat = true;
@@ -168,10 +150,10 @@ int main() {
     assert(od_estimate(f) == 0);
     assert(od_cursor(f) == nullptr);
     assert(resident.OpenCursor(f) == nullptr);
-    assert(src.ok());  // absent is a clean miss, not a read error
+    assert(src.ok());  // absent leaves ok() true
   }
 
-  // 3. Numeric: fuzz ranges against the oracle and against the resident reader.
+  // Numeric: fuzz ranges against the oracle and the resident reader.
   for (int t = 0; t < 200; ++t) {
     SAIFact f;
     f.attr_idx = 1;
@@ -197,8 +179,7 @@ int main() {
     assert(od_estimate(f) == N);
   }
 
-  // 4. AdvanceTo: skipping through a long posting list must land on the same
-  // rows as a linear walk. This is the path that reads the skip table.
+  // AdvanceTo, the skip-table path, reaches the same rows as a linear walk.
   {
     SAIFact f;
     f.is_cat = true;
@@ -211,7 +192,6 @@ int main() {
       cur->AdvanceTo(all[i]);
       assert(cur->Valid() && cur->Row() == all[i]);
     }
-    // A target past the last posting exhausts the cursor.
     auto tail = od_cursor(f);
     tail->AdvanceTo(all.back() + 1);
     assert(!tail->Valid());
@@ -219,18 +199,15 @@ int main() {
   }
   };  // run_suite
 
-  run_suite();  // cursor-local buffers (default cap)
+  run_suite();  // default extent cap
   experiment::SetLocalExtentCapForTest(0);
   run_suite();  // per-block fallback everywhere
-  // Cap 0 + batched submission (EXP_SAI_ASYNC_INDEX): the readers announce
-  // their ranges up front, then read exactly as the pass above did. Announcing
-  // is a hint, so the rows must not move by one -- that is what this pass
-  // pins. The batching itself lives in FileBlobSource and needs a real SST;
-  // it is cross-checked on the workload with EXP_SAI_ASYNC_VERIFY=1.
+  // Cap 0 with batched submission. Announcing is only a hint, the rows must
+  // not change. The batching itself needs an SST (EXP_SAI_ASYNC_VERIFY=1).
   experiment::SetAsyncIndexReadsForTest(true);
   const uint64_t announced_before = src.announced;
   run_suite();
-  assert(src.announced > announced_before);  // the new path really ran
+  assert(src.announced > announced_before);  // the hint path ran
   experiment::SetAsyncIndexReadsForTest(false);
   experiment::SetLocalExtentCapForTest(experiment::kMaxLocalExtentBytes);
 

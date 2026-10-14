@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Plot read query time distribution (boxplots) for nyc_taxi_seq_read experiment.
+"""Plot read query latency boxplots for nyc_taxi_seq_read.
 
-Grid layout: rows = selectivity (fine -> coarse), columns = c (# query
-attributes). Each cell shows boxplots of per-query time_elapsed_ms across
-methods.
+Grid rows are selectivity bands, fine to coarse. Columns are c, the predicate
+count. Each cell is one boxplot of per-query time_elapsed_ms per method.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/plot.py <result_dir>
@@ -21,29 +20,13 @@ import numpy as np
 
 plt.rcParams.update({"font.size": 6, "hatch.linewidth": 0.3})
 
-# Selectivity bands the figure draws, keyed by the upper edge each workload
-# filename carries -- so sel0.0001 is the band [1e-5, 1e-4). A result directory
-# is a superset: the sweep that produced this figure also measured [1e-3, 1e-2),
-# and that band stays in the directory and in the summary CSV. It is off the
-# figure because the three finer bands are the ones that straddle BitLSM's
-# crossover, where a predicate count buys or costs something; by [1e-3, 1e-2)
-# every method is doing bulk work and the panels stop separating. Restricting
-# here rather than at the call site keeps the row count -- and so the height
-# below -- a property of the script.
+# Bands drawn, keyed by the upper edge in the workload filename. sel0.0001 is
+# [1e-5, 1e-4). The [1e-3, 1e-2) band is measured but not plotted.
 FIGURE_BANDS = (1e-5, 1e-4, 1e-3)
 
-# Figure height (in), chosen so one panel's plot box comes out 0.702 as tall as
-# it is wide -- the shape every figure in this paper shares. tight_layout gives
-# the boxes whatever the furniture leaves, so this is not a function of the row
-# and column counts alone: moving FIGURE_BANDS one decade finer at the same 3x4
-# kept the box width and took the height from 0.918 to 0.891 (aspect 0.681),
-# because the rows' y ticks and sigma labels are not the same size. Re-measure
-# by reading ax.get_position() whenever FIGURE_BANDS or the grid shape moves --
-# the value is measured, never eyeballed.
+# Figure height (in) that gives each panel's plot box the 0.702 aspect.
+# Re-measure with ax.get_position() if FIGURE_BANDS or the grid changes.
 FIG_HEIGHT_IN = 3.87
-# The legend lists No Index last: its dashed reference line is not a box,
-# and with it out of the first slot the two arms of each method stack in
-# one column of the two-row legend.
 
 METHOD_ORDER = [
     "no-index",
@@ -68,13 +51,10 @@ METHOD_LABELS = {
     "si-ck_strategy_im": "Composite (Intersection)",
     "lazy-bitmaps_rho0.001": "Lazy Bitmaps",
     "embedded_bloom_bits10": "Per-Block Filters",
-    # Symmetric on the one thing that differs: how many predicates the index
-    # intersects. il=2 is what Cassandra ships, il=0 lifts the cap.
+    # il=2 is Cassandra's default cap on intersected predicates. il=0 lifts it.
     "embedded-postings_il0": "Embedded Postings (Intersection)",
     "embedded-postings_il2": "Embedded Postings (Top-2 Intersection)",
-    # rho is pinned in this figure's exp_set, so it is not a variable the
-    # reader is being asked to compare; it belongs to plot_rho_sensitivity.py,
-    # which sweeps it. Every arm here reads the same for that reason.
+    # rho is fixed in this figure's exp_set. Every arm is labelled BitLSM.
     "bitlsm_rho0.03": "BitLSM",
     "bitlsm_rho0.01": "BitLSM",
     "bitlsm_rho0.003": "BitLSM",
@@ -90,11 +70,6 @@ METHOD_COLORS = {
     "embedded_bloom_bits10": "#1FA8A0",
     "embedded-postings_il0": "#2F6FD0",
     "embedded-postings_il2": "#2F6FD0",
-    # #E04040 is BitLSM-the-method across the paper (myrocks plot.py,
-    # plot_perf.py, plot_query_strip.py). #9B1B1B is the rho family's fine end
-    # and the "Single + BitLSM" variant; it only reads as BitLSM in a figure
-    # that sweeps rho, which this one does not -- every arm here is labelled
-    # plain "BitLSM", so every arm takes the method colour.
     "bitlsm_rho0.03": "#E04040",
     "bitlsm_rho0.01": "#E04040",
     "bitlsm_rho0.003": "#E04040",
@@ -103,9 +78,7 @@ METHOD_COLORS = {
 METHOD_HATCHES = {
     "si-ck_strategy_im": "xxxxxx",
     "si-lu_strategy_im": "xxxxxx",
-    # embedded-postings_il0 and embedded-postings_il2 share the blue hue. The hatch goes on il=0, the arm
-    # we added to be generous to the baseline; il=2 is what Cassandra ships,
-    # so it keeps the plain blue and is drawn first.
+    # The two Embedded Postings arms share the blue. il=0 gets the hatch.
     "embedded-postings_il0": "xxxxxx",
 }
 
@@ -154,8 +127,6 @@ def load_result_dir(result_dir):
 
 def plot_grid(data, output_dir):
     """Create a grid of boxplots: rows=selectivity, cols=c."""
-    # Ascending selectivity puts the finest band in the top row, so the grid
-    # reads fine -> coarse downward the way the paper's text walks it.
     all_sels = sorted(set(sel for sel, _ in data))
     all_ks = sorted(set(k for _, k in data))
 
@@ -170,7 +141,6 @@ def plot_grid(data, output_dir):
         exp = int(round(math.log10(s)))
         return rf"$\sigma \in [10^{{{exp - 1}}}, 10^{{{exp}}})$"
 
-    # Collect all methods present across every cell for a shared legend
     all_methods = []
     for cell_data in data.values():
         for m in cell_data:
@@ -186,7 +156,7 @@ def plot_grid(data, output_dir):
             ax = axes[ri][ci]
             cell_data = data.get((sel, k), {})
 
-            # Separate no-index (drawn as hline) from boxplot methods
+            # no-index is drawn as an hline
             noindex_times = cell_data.get("no-index")
             bp_methods = [m for m in METHOD_ORDER
                           if m in cell_data and m != "no-index"]
@@ -201,7 +171,6 @@ def plot_grid(data, output_dir):
                     ax.set_ylabel(f"{sel_label(sel)}\nQuery Latency (ms)")
                 continue
 
-            # no-index as horizontal dashed line (mean)
             if noindex_times:
                 noindex_mean = np.mean(noindex_times)
                 ax.axhline(noindex_mean, color=METHOD_COLORS["no-index"],
@@ -222,16 +191,12 @@ def plot_grid(data, output_dir):
                     patch.set_facecolor(color)
                     patch.set_hatch(hatch)
 
-            # Log scale: a single cell spans ~400 ms (Embedded Postings at high selectivity)
-            # to ~250,000 ms (post-filtering at low selectivity). On a linear axis
-            # the fast methods collapse onto the baseline and are unreadable.
-            # (ticklabel_format is incompatible with a log axis.)
+            # Log y. A cell spans about three decades.
             ax.set_yscale("log")
             ax.set_xticks([])
             ax.tick_params(axis="x", length=0)
             ax.tick_params(axis="y", length=2, width=0.3, direction="in")
-            # tick_params defaults to which="major"; on the log axis the decade
-            # subdivisions are minor ticks and would otherwise point outward.
+            # Minor ticks would otherwise point outward.
             ax.tick_params(axis="y", which="minor", length=1, width=0.3,
                            direction="in")
             ax.grid(False)
@@ -241,7 +206,8 @@ def plot_grid(data, output_dir):
             if ci == 0:
                 ax.set_ylabel(f"{sel_label(sel)}\nQuery Latency (ms)")
 
-    # Shared legend at top
+    # Shared legend at top. No Index goes last so each method's two arms
+    # stack in one column.
     from matplotlib.patches import Patch
     from matplotlib.lines import Line2D
     legend_methods = ([m for m in all_methods if m != "no-index"] +

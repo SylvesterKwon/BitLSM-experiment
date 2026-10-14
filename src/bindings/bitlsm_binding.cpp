@@ -77,9 +77,7 @@ void BitLSMBinding::Open(int argc, char* argv[], const std::string& db_path,
                    &bitlsm_opts);
   db_ = std::make_unique<bit_lsm::BitLSM>(db_path, bitlsm_opts,
                                             rocksdb_options, table_options);
-  // Zero the process-wide on-demand bin cache counters so this run's totals
-  // (and the per-query deltas honk_player computes from them) don't carry
-  // noise from whatever touched them before this DB was opened.
+  // Process-wide counters. Zeroed at Open.
   bit_lsm::ResetSABIBinCacheStats();
 }
 
@@ -97,9 +95,7 @@ ScanResult BitLSMBinding::Scan(BitLSMQuery& query) {
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();
-  // !Valid() alone only means "no more rows"; a non-OK status means the scan
-  // stopped on an error (typically an SST whose SABI block could not be
-  // loaded) and `matched` is a partial count.
+  // The scan stopped on an error. `matched` is partial.
   rocksdb::Status s = iter->status();
   if (!s.ok()) {
     std::cerr << "[BitLSMBinding::Scan] scan failed: " << s.ToString() << "\n";
@@ -140,10 +136,8 @@ LsmStats BitLSMBinding::SampleLsmStats() {
 IndexIoStats BitLSMBinding::GetIndexIoStats() {
   bit_lsm::SABIBinCacheStats s = bit_lsm::GetSABIBinCacheStats();
   IndexIoStats out;
-  // Device reads issued: synchronous preads (reads) plus async span
-  // submissions that ended up serving the miss (spans_prefetched) -- a
-  // spans_prefetched run adds bytes_read but no `reads`, so it must be added
-  // in separately to count as a device request.
+  // Device reads are synchronous preads plus async span submissions. Spans
+  // add to bytes_read, not to `reads`.
   out.reads = s.reads + s.spans_prefetched;
   out.bytes = s.bytes_read;
   out.cache_hits = s.hits;

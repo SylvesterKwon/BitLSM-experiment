@@ -1,12 +1,9 @@
 #pragma once
-// Continuous-attr index: flattened 1-D block balanced tree.
-// Corresponds to Cassandra's BlockBalancedTreeWriter/Reader (1-D Lucene BKD
-// specialisation, disk/v1/bbtree/BlockBalancedTreeWriter.java): 1024-entry
-// value-sorted leaves, per-leaf rowId-sorted postings, and a LeafOrderMap
-// permutation linking value order to posting order. The balanced split-value
-// index is flattened into a linear scan over the value-sorted, non-overlapping
-// per-block min/max ranges (design D2); internal-node pre-merged postings
-// omitted (D2).
+// Continuous-attr index, a flattened 1-D block balanced tree mirroring
+// Cassandra's BlockBalancedTreeWriter/Reader: 1024-entry value-sorted leaves,
+// per-leaf rowId-sorted postings, and a LeafOrderMap permutation from value
+// order to posting order. The split-value tree is flattened into a linear scan
+// over disjoint per-block min/max. Internal-node postings are omitted.
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -16,12 +13,12 @@
 
 namespace experiment::sai {
 
-inline constexpr uint32_t kContBlockEntries = 1024;  // BlockBalancedTreeWriter.java:97
+inline constexpr uint32_t kContBlockEntries = 1024;
 
 class ContWriter {
  public:
   void Add(double value, uint32_t row) { pts_.push_back({value, row}); }
-  void AppendTo(std::string& out) const;  // full region (summaries+values+perm+postings)
+  void AppendTo(std::string& out) const;  // full region: summaries, values, perm, postings
 
  private:
   struct Pt { double v; uint32_t r; };

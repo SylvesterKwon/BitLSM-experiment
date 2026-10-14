@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""Queries-under-concurrent-updates sweep: qui_player over update rates W, W-major.
+"""Queries-under-concurrent-updates sweep, qui_player over update rates W, W-major.
 
-Every run works on its own checkpoint copy of the base DB, because the
-run overwrites records. The copy is what rocksdb::Checkpoint does for a
-closed DB, done at the file level so the base is never opened: the immutable
-*.sst files are hard-linked, the small metadata RocksDB rewrites (CURRENT,
-IDENTITY, MANIFEST-*, OPTIONS-*, the *.log WAL) is copied, and the per-open
-files LOG / LOG.old.* / LOCK are left behind. The base's (name, size)
-inventory is taken before and after every run and the sweep aborts if it
-changed. The copy is deleted after a successful run unless --keep-run-db, and
-kept (with its path printed) when the run fails or the base inventory
-changed; --clean-db is accepted for uniformity and ignored.
-
-Order is W-major (every arm at one W before the next W) so that drift over a
-long sweep lands evenly across arms.
+Every run works on its own checkpoint copy of the base DB, since the run
+overwrites records. SSTs are hard-linked, RocksDB's small metadata files are
+copied, per-open files (LOG, LOCK) are left behind and the base is not opened.
+The base's (name, size) inventory is checked before and after every run and
+the sweep aborts if it changed. The copy is deleted after a successful run
+unless --keep-run-db, and kept when the run fails. --clean-db is accepted and
+ignored. Base DBs must already exist, built by nyc_taxi_seq_write. Order is
+W-major so drift over a long sweep is spread evenly across arms.
 
 Usage:
     python3 experiments/queries_under_concurrent_updates/run.py exp_set/<params>.json [options]
@@ -52,8 +47,8 @@ from run_common import (
 
 BINARY = os.path.join(PROJECT_ROOT, "build", "bin", "qui_player")
 
-# Same rule as nyc_taxi_seq_write / nyc_taxi_seq_read: only these flags name
-# a distinct base DB; read-side flags (intersection_limit) share one.
+# Only these flags name a distinct base DB. Read-side flags
+# (intersection_limit) share one.
 DB_PARAMS = ["rho", "bloom_bits"]
 
 
@@ -65,8 +60,8 @@ def encode_method_params(params: dict) -> str:
 
 
 def run_db_name(method: str, combo: dict, rate) -> str:
-    """One run's DB copy. Every flag, not just DB_PARAMS: two arms that share
-    a base DB (embedded-postings il2 / il0) still need separate copies."""
+    """One run's DB copy, named by every flag. Two arms that share a base DB
+    still need separate copies."""
     params = "_".join(f"{k}{fmt(v)}" for k, v in sorted(combo.items())) or "default"
     return f"{method}_{params}_w{fmt(rate)}"
 
@@ -80,10 +75,9 @@ def abs_path(p: str) -> str:
 # ---------------------------------------------------------------------------
 
 def classify(name: str):
-    """'link' for immutable SSTs, 'copy' for the metadata RocksDB rewrites
-    and for the lazy-bitmaps bin-policy sidecar the binding reads at open,
-    'skip' for per-open files, None for anything this runner does not know
-    (an unknown file means an assumption about the base DB is wrong)."""
+    """'link' for immutable SSTs. 'copy' for the metadata RocksDB rewrites and
+    for the lazy-bitmaps bin-policy sidecar read at open. 'skip' for per-open
+    files. None for an unknown file."""
     if name.endswith(".sst"):
         return "link"
     if name == "lazy_bitmaps.policy":
@@ -97,8 +91,8 @@ def classify(name: str):
 
 
 def inventory(db_dir: str) -> list:
-    """Sorted [name, size] of every file in db_dir, skipped ones included: a
-    change to LOG would mean something opened the base."""
+    """Sorted [name, size] of every file in db_dir, skipped ones included. A
+    change to LOG means something opened the base."""
     return sorted([n, os.path.getsize(os.path.join(db_dir, n))]
                   for n in os.listdir(db_dir))
 
@@ -153,9 +147,8 @@ def sha256_file(path: str) -> str:
 
 
 def tsv_sha256(path: str) -> tuple:
-    """(sha256, source). The generator writes the hash it computed while
-    streaming into a sidecar <stem>.log; for the 9 GB update file that saves
-    a re-read. Anything else is hashed here."""
+    """(sha256, source). The generator writes its streaming hash to a sidecar
+    <stem>.log. Without one the file is hashed here."""
     side = os.path.splitext(path)[0] + ".log"
     if os.path.exists(side):
         with open(side) as f:

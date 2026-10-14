@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
-"""MyRocks integration test — perf-mode sweep (H3, harness plan D3/D7).
+"""MyRocks integration test, perf-mode sweep.
 
-Measures actual execution latency + counters per (engine, index_layout,
-query, plan) cell on the RELEASE build. Cold protocol per cell: a fresh
-server boot empties the engine cache, then 1 cold + K warm executions, stop.
-Under D7 direct I/O the restart is the whole cold mechanism — the OS page
-cache is not on the read path, so there is nothing else to invalidate.
+Measures execution latency and counters per (engine, index_layout, query,
+plan) cell on the release build. Each cell is a fresh server boot, then 1 cold
+and K warm executions. Under direct I/O the OS page cache is not on the read
+path, so the restart is the cold mechanism.
 
-D7 measurement hygiene (enforced here):
-  - build_kind must be "release" (debug wallclock is meaningless)
-  - direct I/O on all engines (innodb O_DIRECT / rocksdb use_direct_reads)
-    so the OS page cache is out of the experiment
-  - unified 1G cache budget (buffer pool == block cache)
-  - measurement args differ from load args by design; args_hash records
-    them per row (datadir identity stays tied to load args)
-
-Result fingerprints extend the H2 COUNT gate to full result sets: every
-query must produce the identical (order-independent) result on every
-engine and plan — any mismatch fails the sweep.
+Requires build_kind=release and direct_io on every engine. All engines get a
+unified 1G cache budget. Measurement args differ from load args and
+server_args_hash records them per row. Every query must produce the same
+order-independent result set on every engine and plan, or the sweep fails.
 
 Usage:
     python3 experiments/myrocks_integration_test/perf_run.py exp_set/<params>.json [options]
@@ -58,31 +50,21 @@ CSV_FIELDS = [
 def _measure_cold_once(datadir, profile, engine, workload, qid, sql, plan,
                        sec_idx, session_vars, warm_reps, sidecar_path,
                        force_index):
-    """One boot, one cold execution (plus the warm reps that follow it).
+    """One boot, one cold execution, then the warm reps.
 
-    A fresh server is the entire cold mechanism under direct I/O, so one call
-    here is one cold sample: repeating the measurement means repeating this.
     Returns (row, build_info, args_hash)."""
     srv = MysqldServer(datadir, "release",
                        extra_args=server_profile.build_args(engine, profile))
     with srv:
-        # Warm-up before the timed cold run, all engines symmetric: open each
-        # table so cold_ms measures query I/O, not dictionary / table-open
-        # overhead. For bitlsm additionally force the estimator stats current
-        # (synchronous rebuild, ~1.3s/boot measured): InnoDB/MyRocks ANALYZE
-        # stats persist and are warm at boot, while the bitlsm estimator
-        # builds async ~3-5s after first open — without this every auto plan
-        # is chosen against the sysvar fallback (and can differ from the
-        # EXPLAIN recorded after the runs). Touches one row + SABI metadata
-        # only — the data cache stays cold for the timed run.
+        # Open every table before the timed run so cold_ms excludes table-open
+        # cost. LOCK TABLES READ instantiates each handler and reads no rows.
         wconn = srv.connect(database=workload.name)
         wcur = wconn.cursor()
-        # LOCK TABLES READ instantiates every handler (triggering lazy
-        # estimator attach) while reading zero rows by construction -- the
-        # cold run's data blocks stay untouched.
         wcur.execute("LOCK TABLES " + ", ".join(
             f"{t} READ" for t in workload.tables()))
         wcur.execute("UNLOCK TABLES")
+        # bitlsm builds its estimator stats asynchronously after first open.
+        # Force them current or every auto plan uses the sysvar fallback.
         if engine == "bitlsm":
             wcur.execute("SET GLOBAL rocksdb_bitlsm_estimator_refresh = 1")
         wcur.close()
@@ -104,7 +86,7 @@ def run(config_path, dry_run, start_from, method_filter=None):
         if not config["cells"]:
             sys.exit(f"No methods matched: {method_filter}")
     if config.get("build_kind") != "release":
-        raise SystemExit("perf-mode requires build_kind=release (D7) — "
+        raise SystemExit("perf-mode requires build_kind=release; "
                          f"got {config.get('build_kind')!r}")
 
     exp_set = os.path.splitext(os.path.basename(config_path))[0]
@@ -113,17 +95,12 @@ def run(config_path, dry_run, start_from, method_filter=None):
     workload = make_workload(config)
     profile = server_profile.resolve(config.get("server_common"))
     if not profile["direct_io"]:
-        # The cold protocol is a server restart and nothing else. That only
-        # empties the engine cache, so without direct I/O the OS page cache
-        # survives every cell and no run after the first is cold.
-        raise SystemExit("perf-mode requires direct_io (D7) — got false")
+        # Without direct I/O the OS page cache survives a restart and no run
+        # after the first is cold.
+        raise SystemExit("perf-mode requires direct_io; got false")
     warm_reps = config.get("warm_reps", 5)
-    # The cold protocol is a fresh server and nothing else, so one cold sample
-    # costs one boot and repeating the measurement means repeating the boot.
-    # cold_ms is the median of cold_reps samples; min/max carry the spread.
-    # Median, not mean: interference (background work, OS noise) only ever
-    # makes a run slower, so the distribution is one-sided and a single slow
-    # sample would drag a mean.
+    # cold_ms is the median of cold_reps samples, one boot each. min/max carry
+    # the spread. Median because interference only makes a run slower.
     cold_reps = config.get("cold_reps", 1)
     queries = workload.queries()
     if config.get("queries", "all") != "all":
@@ -160,7 +137,7 @@ def run(config_path, dry_run, start_from, method_filter=None):
 
         os.makedirs(out_dir, exist_ok=True)
         csv_path = os.path.join(out_dir, "perf_mode.csv")
-        fp_seen = {}      # query_id -> first fingerprint (engine/plan-blind)
+        fp_seen = {}      # query_id -> first fingerprint seen
         fp_mismatch = []
         idx = 0
         with open(csv_path, "w", newline="") as cf:
@@ -183,16 +160,8 @@ def run(config_path, dry_run, start_from, method_filter=None):
                             continue
                         force_index = (workload.composite_index_for(qid)
                                        if plan == "force_composite" else None)
-                        # A force_composite query with no designed composite
-                        # (taxpayer q02 has no WHERE, so no composite can
-                        # serve it) still runs, un-hinted -- there is nothing
-                        # to pin, and the layout pays whatever that query
-                        # costs it. Dropping the row instead would leave the
-                        # composite cells covering fewer queries than every
-                        # other cell, and an aggregate over the two sets is
-                        # not a comparison: it excuses the composite layouts
-                        # from the one query they cannot serve. forced_index
-                        # records that nothing was pinned.
+                        # q02 has no WHERE and no composite index. Run it
+                        # un-hinted so all cells cover the same queries.
                         exec_plan = ("auto"
                                      if plan == "force_composite"
                                      and not force_index else plan)
@@ -208,8 +177,8 @@ def run(config_path, dry_run, start_from, method_filter=None):
                                 f"{sidecar}-rep{rep}.json" if cold_reps > 1
                                 else f"{sidecar}.json",
                                 force_index))
-                        # Median cold sample carries the row, so the reported
-                        # counters and plan belong to the reported cold_ms.
+                        # The median cold sample carries the row, so its
+                        # counters and plan match the reported cold_ms.
                         reps.sort(key=lambda t: t[0]["cold_ms"])
                         row, binfo, args_hash = reps[len(reps) // 2]
                         colds = [t[0]["cold_ms"] for t in reps]
@@ -234,16 +203,15 @@ def run(config_path, dry_run, start_from, method_filter=None):
                             "workload": workload.name,
                             "engine": engine,
                             "index_layout": layout,
-                            # The driver stamps the plan it executed; the row
-                            # belongs to the cell that asked for it.
+                            # The driver stamps the plan it executed. The row
+                            # keeps the plan the cell asked for.
                             "plan": plan,
                             "forced_index": force_index or "",
                             "engine_params": ";".join(
                                 f"{k}={v}" for k, v in
                                 sorted((eparams or {}).items())),
-                            # Two cells can share every other identity column
-                            # and differ only here (e.g. the
-                            # index_merge_intersection=off control).
+                            # Part of the cell identity. Two cells can differ
+                            # only here.
                             "session_vars": ";".join(
                                 f"{k}={v}" for k, v in
                                 sorted((cell.get("session_vars")

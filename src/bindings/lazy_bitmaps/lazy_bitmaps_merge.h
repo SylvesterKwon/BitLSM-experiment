@@ -1,8 +1,8 @@
 #pragma once
 // OR merge operator of the lazy_bitmaps column family. Every put appends the
-// bitmap {rowid} as one operand; flush, compaction and Get fold operands with
-// bitwise OR. OR is associative and commutative, so partial merge is declared
-// and an L0 file holds one merged operand per key.
+// bitmap {rowid} as one operand. Flush, compaction and Get fold operands with
+// bitwise OR. Partial merge is declared, so an L0 file holds one operand per
+// key.
 #include <cstdint>
 #include <deque>
 #include <string>
@@ -15,11 +15,8 @@
 
 namespace experiment::lazy_bitmaps {
 
-// Operands folded by FullMergeV2 on the calling thread. RocksDB runs a Get's
-// or iterator's FullMerge on the reading thread and a compaction's on a
-// background thread, so resetting this before a query and reading it after
-// counts that query's folds alone -- the spec's per-query operand count,
-// without a Statistics object.
+// Operands folded by FullMergeV2 on this thread. Reset before a query and read
+// after. Compaction folds run on background threads and are not counted.
 inline thread_local uint64_t tl_operands_folded = 0;
 
 class RoaringOrMergeOperator : public rocksdb::MergeOperator {

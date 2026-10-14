@@ -1,4 +1,6 @@
 #pragma once
+// Composite Keys baseline. The secondary CF stores (attr, value, PK) composite
+// keys with empty values. Lookups are prefix seeks.
 #include "binding.h"
 #include "si_benchmark_common.h"
 #include <memory>
@@ -11,7 +13,7 @@ namespace experiment {
 class SICKBinding : public Binding {
   benchmark::SIDBHandles db_;
   BitLSMOptions options_;
-  // Built once in Open(); see no_index_binding.h.
+  // Built once in Open(), see no_index_binding.h.
   std::optional<bit_lsm::ValueLayout> layout_;
   benchmark::SIStrategy strategy_ = benchmark::SIStrategy::kIndexMerge;
   rocksdb::WriteOptions wo_;

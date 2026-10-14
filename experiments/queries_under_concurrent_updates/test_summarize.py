@@ -1,4 +1,4 @@
-"""Unit tests for summarize.py (python3 -m unittest)."""
+"""Unit tests for summarize.py. Run with python3 -m unittest."""
 
 import contextlib
 import csv
@@ -33,7 +33,7 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual([w["qps"] for w in ws], [2.0, 2.0, 2.0])
         self.assertEqual(ws[0]["median_latency_ms"], 0.4)
         self.assertEqual(ws[0]["mean_matched"], 100.0)
-        self.assertEqual(ws[2]["mean_matched"], 107.5)  # window 2 = seq 8 (pass 2, 100) + seq 9..11 (pass 3, 110): passes are 1.5 s, windows 2 s
+        self.assertEqual(ws[2]["mean_matched"], 107.5)  # window 2 = seq 8 (pass 2, 100) + seq 9..11 (pass 3, 110). Passes are 1.5 s, windows 2 s
         self.assertEqual(sum(w["queries"] for w in ws),
                          self.runs[("bitlsm_rho0.001", 100)]["queries_completed"])
 
@@ -41,15 +41,15 @@ class WindowsTest(unittest.TestCase):
         ws = self.windows[("bitlsm_rho0.001", 100)]
         self.assertEqual([w["updates_issued"] for w in ws], [200, 200, 200])
         self.assertEqual([w["backlog_end"] for w in ws], [0, 0, 0])
-        # lag_mean_us is 10*(sec+1): window 1 covers sec 2,3 -> 35 (weighted by equal counts)
+        # lag_mean_us is 10*(sec+1). Window 1 covers sec 2,3 -> 35, equal counts
         self.assertEqual(ws[1]["lag_mean_us"], 35)
         self.assertEqual(ws[1]["put_mean_us"], 15)
         self.assertEqual(ws[1]["put_max_us"], 30)
 
     def test_window_lsm_deltas_and_levels(self):
         ws = self.windows[("bitlsm_rho0.001", 100)]
-        # samples at t = 0..6 s; window w spans [2w, 2w+2) s and its end sample
-        # is the last one before 2w+2 s, its start sample the last one before 2w s
+        # samples at t = 0..6 s. Window w spans [2w, 2w+2) s. Its end sample is
+        # the last one before 2w+2 s, its start sample the last one before 2w s
         self.assertEqual([w["stall_delays"] for w in ws], [1, 2, 2])
         self.assertEqual([w["l0_files"] for w in ws], [1, 3, 5])
         self.assertEqual(ws[2]["pending_compaction_mb"], round(5000 * 1000 / 2**20, 1))
@@ -101,9 +101,9 @@ class RunsTest(unittest.TestCase):
         fixture.make_result_dir(self.tmp.name, rising_method="embedded-postings_il0")
         runs, windows = summarize.collect(self.tmp.name)
         r = runs[("embedded-postings_il0", 200)]
-        self.assertEqual(r["actual_rate"], 200)      # rate rule does not fire
-        self.assertEqual(r["backlog_at_end"], 3)     # below W: backlog rule does not fire
-        self.assertTrue(r["overloaded"])             # tail rule fires
+        self.assertEqual(r["actual_rate"], 200)      # rate rule does not apply
+        self.assertEqual(r["backlog_at_end"], 3)     # below W, backlog rule does not apply
+        self.assertTrue(r["overloaded"])             # tail rule applies
         self.assertEqual([w["backlog_end"] for w in windows[("embedded-postings_il0", 200)]], [1, 2, 3])
 
     def test_backlog_over_one_second_is_overloaded(self):
@@ -115,10 +115,8 @@ class RunsTest(unittest.TestCase):
     def test_backlog_at_end_uses_true_backlog_not_a_write_log_row_past_t(self):
         fixture.write_run(self.tmp.name, "bitlsm_rho0.001", 0)
         prefix = fixture.write_run(self.tmp.name, "bitlsm_rho0.001", 100)
-        # A driver whose last Put finishes more than a second after T emits a
-        # trailing sec == T row whose backlog is ScheduledBy(T+1) - issued --
-        # roughly W too large -- which the old last-write-log-row logic would
-        # have picked up as backlog_at_end.
+        # A trailing sec == T row carries a backlog about W too large.
+        # backlog_at_end must ignore it.
         with open(prefix + "_write_log.csv", "a") as f:
             f.write("6,700,600,100,0,0,0,0,0\n")
         runs, _ = summarize.collect(self.tmp.name)
@@ -170,8 +168,8 @@ class EdgeCaseTest(unittest.TestCase):
         ws = windows[("bitlsm_rho0.001", 0)]
         self.assertEqual(ws[0]["queries"], 4)
         self.assertEqual(ws[1]["queries"], 4)
-        self.assertEqual(ws[2]["queries"], 5)  # boundary row (end_ms=6000) counts;
-        # the pre-existing end_ms=6400 row stays excluded (in_window=0)
+        self.assertEqual(ws[2]["queries"], 5)  # boundary row (end_ms=6000) counts.
+        # the end_ms=6400 row stays excluded (in_window=0)
 
     def test_windows_weight_lag_and_put_means_by_put_count(self):
         prefix = fixture.write_run(self.tmp.name, "bitlsm_rho0.001", 100)
@@ -192,7 +190,7 @@ class EdgeCaseTest(unittest.TestCase):
                         f"{put_mean},30,{put_count}\n")
         _, windows = summarize.collect(self.tmp.name)
         ws = windows[("bitlsm_rho0.001", 100)]
-        # sec 2 (count 300) and sec 3 (count 100): weighted mean = 20, not the
+        # sec 2 (count 300) and sec 3 (count 100). Weighted mean = 20,
         # unweighted (10+50)/2 = 30
         self.assertEqual(ws[1]["lag_mean_us"], 20)
         self.assertEqual(ws[1]["put_mean_us"], 20)

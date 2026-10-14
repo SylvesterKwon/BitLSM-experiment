@@ -1,4 +1,4 @@
-// Gate for Binding::SampleLsmStats(): opens each RocksDB-backed binding on a
+// Gate for Binding::SampleLsmStats(). Opens each RocksDB-backed binding on a
 // throwaway DB, writes enough to fill a memtable, and checks that the sample
 // reflects it before and after WaitForQuiescence(). no-index has no hook and
 // must report ok=false. Exit 0 and print "LSM_STATS OK" on success.
@@ -48,9 +48,8 @@ int main(int argc, char** argv) {
     auto b = experiment::CreateBinding(methods[m]);
     b->Open(static_cast<int>(av.size()), av.data(), argv[m + 1], opts);
 
-    // 200k rows x ~100 B stay in the memtable (~20 MB, under the 64 MB
-    // default write buffer); WaitForQuiescence() then flushes them, so the
-    // quiet sample must show at least one flush.
+    // 200k rows x ~100 B fit in the 64 MB default write buffer. They stay in
+    // the memtable until WaitForQuiescence() flushes them.
     std::vector<Attr> attrs(2);
     std::string payload(64, 'p');
     for (int i = 0; i < 200000; ++i) {
@@ -71,9 +70,8 @@ int main(int argc, char** argv) {
     CHECK(quiet.flush_count >= 1);
     CHECK(quiet.flush_bytes > 0);
     CHECK(quiet.compact_write_bytes >= quiet.flush_bytes);
-    // The flushed file sits in L0 unless a real compaction (beyond the
-    // flushes counted in L0.CompCount) moved it. num-files-at-level0 is a
-    // string property; reading it as an int silently yields 0.
+    // The flushed file sits in L0 unless a compaction moved it.
+    // num-files-at-level0 is a string property. Read as an int it yields 0.
     CHECK(quiet.l0_files >= 1 || quiet.compaction_count > quiet.flush_count);
     std::cout << methods[m] << ": flushes=" << quiet.flush_count
               << " compactions=" << quiet.compaction_count

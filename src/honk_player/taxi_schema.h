@@ -8,9 +8,7 @@ namespace honk {
 
 using namespace bit_lsm;
 
-// The core split AttrSpec into (IndexType x PhysicalType). Every taxi column
-// keeps the physical shape the pre-split one-arg AttrSpec gave it: a kRange
-// attr was a double in a fixed 8-byte slot, a kEquality attr was opaque
+// kRange attrs are doubles in a fixed 8-byte slot. kEquality attrs are opaque
 // variable-width bytes.
 inline AttrSpec TaxiAttrSpec(IndexType t) {
   return t == IndexType::kRange
@@ -56,8 +54,7 @@ inline std::unordered_map<std::string, uint32_t> BuildColumnIndexMap() {
   return m;
 }
 
-/// Build BitLSMOptions for the given indexed column indices.
-/// If indexed_indices is empty, all columns are indexed.
+/// BitLSMOptions for the given column indices. Empty means all columns indexed.
 inline BitLSMOptions
 BuildTaxiBitLSMOptions(const std::vector<uint32_t>& indexed_indices = {}) {
   auto cols = GetTaxiColumns();

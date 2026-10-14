@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """
-Global experiment sweep runner for synthetic benchmarks.
-
-Reads a params.json from an experiment directory and executes all parameter
-combinations (cartesian product of common_params × method-specific params).
+Sweep runner for the synthetic benchmarks. Runs every combination of a
+params.json's common_params × method-specific params.
 
 Usage:
     python3 src/run.py <path/to/params.json> [options]
@@ -43,16 +41,12 @@ from run_common import (
 )
 
 
-# Parameters that define a DB identity — used to build deterministic db_path.
-# Keys not present in a given combination are silently skipped.
+# Parameters that define the db_path. Absent keys are skipped.
 DB_PARAMS = ["n", "schema", "rho"]
 
 
 def _path_safe(key: str, val) -> str:
-    """Format a single key-value pair for path encoding.
-
-    For 'schema', extracts the filename stem (e.g. 'schema/default_a16_c100.json' -> 'default_a16').
-    """
+    """Encode one key-value pair for a path. 'schema' values reduce to the filename stem."""
     if key == "schema":
         return f"{key}_{os.path.splitext(os.path.basename(str(val)))[0]}"
     return f"{key}{fmt(val)}"
@@ -70,20 +64,13 @@ def _load_schema_attrs(schema_path: str) -> list:
 
 
 def resolve_expected_selectivity(combo: dict) -> dict | None:
-    """Convert expected_selectivity (overall) to per-attr selectivity for the binary.
-
-    If 'expected_selectivity' is present, compute per-attr selectivity as
-    expected_selectivity^(1/k) where k = number of query attributes.
-
-    For categorical attributes, the actual per-attr selectivity is quantized to
-    round(per_attr_sel * cardinality) / cardinality. If the resulting overall
-    selectivity deviates from expected by more than 2x, returns None (skip).
-
-    Returns a new combo dict with 'selectivity' replacing 'expected_selectivity',
-    or None if the combo should be skipped.
+    """Replace the overall expected_selectivity with the per-attr selectivity
+    the binary takes, expected^(1/k) for k query attributes. Categorical attrs
+    quantize to round(sel * cardinality) / cardinality. Returns None, skip the
+    combo, when the quantized overall selectivity is off by more than 2x.
     """
     if "expected_selectivity" not in combo:
-        # No target selectivity -> point query (match exactly 1 value per attr)
+        # No target selectivity -> point query, 1 value per attr
         schema_path = combo.get("schema", "")
         indices = [int(x) for x in str(combo.get("query_attr_indices", "0")).split(",")]
         if schema_path and os.path.exists(schema_path):
@@ -136,7 +123,7 @@ def build_command(binary: str, exp_label: str, exp_type: str,
 
 
 def _schema_stem(schema_path: str) -> str:
-    """Extract stem from schema path: 'schema/default_a16_c100.json' -> 'default_a16'."""
+    """Filename stem of a schema path."""
     return os.path.splitext(os.path.basename(schema_path))[0]
 
 
@@ -154,7 +141,6 @@ def _parse_result_line(output: str) -> dict | None:
 
 def _build_master_fieldnames(common: dict, methods: list) -> list:
     """Build the fixed CSV fieldnames from the union of all methods' params."""
-    # Collect all combo keys across every method
     all_keys = set()
     for m in methods:
         merged = {**common, **m.get("params", {})}
@@ -179,8 +165,8 @@ def _append_to_master_csv(master_path: str, method: str, combo: dict,
             row[k] = fmt(v)
     row.update(result_data)
 
-    # Append to master (write header if file is new/empty, or recreate if schema changed)
-    write_header = not os.path.exists(master_path) or os.path.getsize(master_path) == 0
+    # Recreate the master CSV when its header no longer matches.
+    write_header =not os.path.exists(master_path) or os.path.getsize(master_path) == 0
     if not write_header:
         with open(master_path, "r", newline="") as f:
             existing = csv.DictReader(f).fieldnames
@@ -208,19 +194,15 @@ def run(config_path: str, dry_run: bool, method_filter: list,
     methods      = config["methods"]
     is_read_only = (exp_type == "read_seq")
 
-    # Derive exp_dir from config path: exp_set's parent directory
-    # e.g. src/benchmark/exp_set/seq_write.json
-    #   -> src/benchmark
+    # exp_dir is the exp_set directory's parent. Schemas are read from exp_dir/schema.
     exp_dir    = os.path.dirname(os.path.dirname(os.path.abspath(config_path)))
     output_dir = make_result_dir(exp_label)
     schema_dir = os.path.join(exp_dir, "schema")
 
-    # Resolve schema filenames to full paths
     if "schema" in common:
         schemas = common["schema"] if isinstance(common["schema"], list) else [common["schema"]]
         common["schema"] = [os.path.join(schema_dir, s) for s in schemas]
 
-    # Setup logging
     log_file, log_path = setup_logging(exp_label)
 
     try:
@@ -283,7 +265,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
                     if is_read_only:
                         if not os.path.exists(db_path):
                             sys.exit(f"DB path does not exist (required for read_seq): {db_path}")
-                        # Warmup: run once per db_path to populate OS page cache
+                        # One warmup run per db_path fills the OS page cache.
                         if warmup and db_path not in warmed_up_dbs:
                             print(f"  [warmup] warming up {db_path} ...")
                             rc, _ = run_process(cmd)
@@ -298,7 +280,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
                     if rc != 0:
                         sys.exit(f"Run failed (exit {rc}): {' '.join(cmd)}")
 
-                    # Append to master CSV for read experiments
+                    # Only read experiments produce a master CSV row.
                     if is_read_only:
                         result_data = _parse_result_line(captured_output)
                         if result_data:

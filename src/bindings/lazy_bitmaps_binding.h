@@ -1,20 +1,11 @@
 #pragma once
-// Lazy Bitmaps: Lazy Updates with Roaring-bitmap postings. A standalone
-// secondary index in its own column family, maintained lazily (every put
-// appends the operand {rowid} under each (attr, bin) key; nothing is read or
-// rewritten) and folded by bitwise OR at flush, compaction and lookup, in the
-// manner of Weaviate's RoaringSet. Records are addressed by a monotonically
-// assigned rowid that rowid_map resolves to the primary key. An update appends
-// a new rowid and leaves the old bits in place, as Lazy Updates leaves
-// obsolete postings; freshness validation at read time discards them.
-// Continuous attributes are binned with BitLSM's rule at the same rho, with
-// global (oracle) boundaries, so the comparison with BitLSM isolates where the
-// bitmap lives (global CF vs SST-local).
-//
-// Column families: default = PK -> record (as every other method),
-// lazy_bitmaps = (attr, bin) -> bitmap (Merge only, OR), rowid_map = rowid ->
-// PK (Put). See lazy_bitmaps/ for the encodings, the merge operator and the
-// binner.
+// Lazy Bitmaps baseline (after Weaviate's RoaringSet): Lazy Updates with
+// Roaring-bitmap postings. Each Put issues a Merge of {rowid} under each
+// (attr, bin) key in the lazy_bitmaps CF. Operands fold by OR at flush,
+// compaction and lookup. rowid_map maps a monotonically assigned rowid to its
+// PK. An update appends a new rowid, and read-time validation discards stale
+// bits. Continuous attributes use BitLSM's binning rule at the same rho with
+// global (oracle) boundaries.
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -56,6 +47,7 @@ class LazyBitmapsBinding : public Binding {
   ScanCounts LastScanCounts() const { return last_scan_; }
 
  private:
+  // PK -> record (Put), (attr, bin) -> bitmap (Merge only), rowid -> PK (Put).
   static constexpr int kPrimary = 0, kBitmaps = 1, kRowidMap = 2;
 
   void OpenDB(int max_background_jobs);
@@ -66,7 +58,7 @@ class LazyBitmapsBinding : public Binding {
   rocksdb::TransactionDB* db_ = nullptr;
   std::vector<rocksdb::ColumnFamilyHandle*> cf_;
   BitLSMOptions options_;
-  // Built once in Open(); see no_index_binding.h.
+  // Built once in Open(), see no_index_binding.h.
   std::optional<bit_lsm::ValueLayout> layout_;
   std::unique_ptr<lazy_bitmaps::Binner> binner_;
   std::atomic<uint64_t> next_rowid_{0};
@@ -74,8 +66,8 @@ class LazyBitmapsBinding : public Binding {
   std::string db_path_;
   rocksdb::WriteOptions wo_;
   std::shared_ptr<rocksdb::Statistics> stats_;
-  // Index I/O (lazy_bitmaps + rowid_map) since Open; honk_player deltas it
-  // across each Scan().
+  // Index I/O (lazy_bitmaps + rowid_map) since Open. honk_player deltas it per
+  // Scan().
   std::atomic<uint64_t> idx_reads_{0}, idx_bytes_{0}, idx_hits_{0};
   ScanCounts last_scan_;
 };

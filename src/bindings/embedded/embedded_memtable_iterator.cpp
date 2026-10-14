@@ -1,6 +1,4 @@
-// Corresponds to BitLSM's BitLSMMemTableIterator
-// (third_party/BitLSM/src/include/bit_lsm_memtable_iterator.cpp); ported,
-// predicate swapped to EmbeddedCodec::Evaluate.
+// Corresponds to BitLSM's BitLSMMemTableIterator.
 
 #include "embedded_iterator.h"
 
@@ -25,27 +23,24 @@ void EmbeddedMemTableIterator::FindNextValidEntry() {
   while (iter_->Valid()) {
     ParsedInternalKey ikey;
 
-    // 1. Skip corrupted key
     s = rocksdb::ParseInternalKey(iter_->key(), &ikey, false);
     if (!s.ok()) {
       iter_->Next();
       continue;
     }
 
-    // 2. MVCC filtering
+    // MVCC filtering.
     if (ikey.sequence > options_.read_seqno) {
       iter_->Next();
       continue;
     }
 
-    // 3. Filter tombstone
     if (ikey.type == rocksdb::kTypeDeletion ||
         ikey.type == rocksdb::kTypeSingleDeletion) {
       iter_->Next();
       continue;
     }
 
-    // 4. Filter query condition (predicate swapped to EmbeddedCodec::Evaluate)
     if (EmbeddedCodec::Evaluate(query_,
                                 std::string_view(iter_->value().data(),
                                                  iter_->value().size()),
@@ -57,8 +52,7 @@ void EmbeddedMemTableIterator::FindNextValidEntry() {
     iter_->Next();
   }
 
-  // Exhausted: surface an error the underlying iterator stopped on, so the
-  // merging iterator does not read it as end-of-data.
+  // Exhausted or failed. Propagate the underlying iterator's error, if any.
   if (!iter_->status().ok()) status_ = iter_->status();
 }
 
@@ -72,8 +66,7 @@ EmbeddedMemTableIterator::EmbeddedMemTableIterator(rocksdb::MemTable* mem,
 }
 
 EmbeddedMemTableIterator::~EmbeddedMemTableIterator() {
-  // Since iter_'s memory space is managed by arena, use destruct instead of
-  // delete
+  // iter_ is allocated in arena_. Destroy in place.
   if (iter_ != nullptr) iter_->~InternalIterator();
 }
 

@@ -1,25 +1,10 @@
 #!/usr/bin/env python3
-"""Build the datadirs an exp_set's cells need, and stop.
+"""Build the datadirs an exp_set's cells need.
 
-Nothing here is a measurement. A fixture is an input to the read sweeps, and
-this runner's only job is to produce it as cheaply as it can -- loader.py
-therefore takes whatever shortcut each engine offers, such as building
-InnoDB's secondary indexes by sort after the load rather than by insertion
-during it. Wall-clock times printed below are progress reporting, not results,
-and must not be quoted as write performance: the write axis is measured by
-ingest_run.py, which loads row by row through the client and is deliberately
-left alone.
-
-It gets its own runner because a fixture is shared and long-lived. read_plan
-and read_perf carry the same cell axis and therefore the same fixtures, and a
-fixture outlives the sweeps that read it. The measurement runners still call
-ensure_loaded and still build what is missing -- this does not become a step
-you can forget -- but with the fixtures already in place that call returns
-immediately and they do nothing but measure.
-
-Identity, not path: a datadir's name is derived from (workload, layout,
-engine, engine_params), so a cell cannot be pointed at the wrong fixture and
-two scale factors coexist under their own names.
+loader.py takes whatever shortcut each engine offers. The times printed here
+are progress only. The measurement runners call ensure_loaded themselves, so
+this step is optional. A datadir is named by (workload, layout, engine,
+engine_params).
 
 Usage:
     python3 experiments/myrocks_integration_test/load_run.py exp_set/<params>.json
@@ -56,7 +41,6 @@ def dir_bytes(path):
 
 def fixtures(config):
     """The distinct datadirs an exp_set needs. Cells sharing an identity
-    (same engine/layout/params, differing only in plans or session_vars)
     collapse to one fixture."""
     workload = make_workload(config)
     seen = {}

@@ -19,8 +19,7 @@ void PutString(std::string* out, const std::string& s) {
   out->append(s);
 }
 
-// Bounds-checked cursor: a policy file is plain input, not a checksummed
-// block, so every read is checked.
+// Bounds-checked read cursor.
 struct Cursor {
   const char* p;
   const char* end;

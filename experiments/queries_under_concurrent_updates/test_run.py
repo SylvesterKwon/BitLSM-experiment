@@ -1,4 +1,4 @@
-"""Unit tests for the queries_under_concurrent_updates sweep runner (python3 -m unittest)."""
+"""Unit tests for the queries_under_concurrent_updates sweep runner. Run with python3 -m unittest."""
 
 import hashlib
 import os
@@ -87,7 +87,7 @@ class CheckpointTest(unittest.TestCase):
 
     def test_partial_copy_is_cleaned_up_on_failure(self):
         # The .sst files sort before the metadata files, so copy2 fails
-        # after both SSTs were already linked into run_db.
+        # after both SSTs are linked into run_db.
         with unittest.mock.patch("run.shutil.copy2", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 run.checkpoint_db(self.base, self.run_db)

@@ -28,8 +28,8 @@ struct WriteItem {
 
 using namespace std;
 
-// One field of /proc/self/status in KB ("VmRSS" for current, "VmHWM" for the
-// peak since process start). 0 if the field is absent.
+// One field of /proc/self/status in KB. VmRSS is current, VmHWM the peak
+// since process start. 0 if the field is absent.
 static long ReadStatusKb(const char* field) {
   ifstream f("/proc/self/status");
   string line;
@@ -44,11 +44,8 @@ static long ReadStatusKb(const char* field) {
   return 0;
 }
 
-// Process CPU time in microseconds, user and system separately. Subtracted
-// across a scan it splits that scan's wall clock: the CPU halves are the work
-// the query did, and what remains is time spent waiting on the device. io_uring
-// completions do not burn CPU while outstanding, so the split is meaningful
-// here rather than an artefact of a polling loop.
+// Process CPU time in microseconds, user and system separately. The delta
+// across a scan splits its wall clock into CPU work and device wait.
 struct CpuTime {
   long long user_us = 0, sys_us = 0;
 
@@ -64,11 +61,10 @@ struct CpuTime {
   }
 };
 
-// One field of /proc/self/io in bytes. `rchar` counts bytes handed to the
-// process by read syscalls, cache hit or not; `read_bytes` counts only what
-// the block layer actually fetched. With direct I/O the two track each other,
-// and a large gap is the signature of the OS page cache serving reads the
-// experiment believes are going to disk.
+// One field of /proc/self/io in bytes. `rchar` counts bytes returned by read
+// syscalls, cache hit or not. `read_bytes` counts what the block layer
+// fetched. Under direct I/O the two track each other. A large gap means the
+// OS page cache served the reads.
 static long long ReadIoCounter(const char* field) {
   ifstream f("/proc/self/io");
   string line;
@@ -83,23 +79,11 @@ static long long ReadIoCounter(const char* field) {
   return 0;
 }
 
-// Block-cache counters read per query.
-//
-// Ticker attribution is NOT the same split as cache charging. RocksDB charges
-// the UDI blob as CacheEntryRole::kIndexBlock, but its hit/miss tickers switch
-// on BlockType, where kUserDefinedIndex falls through to the default arm
-// (block_based_table_reader.cc UpdateCacheHitMetrics/UpdateCacheMissMetrics).
-// So:
-//   keyidx_* = RocksDB's own key index blocks only (one per SST per scan)
-//   dataudi_* = data blocks AND the UDI blob (bitlsm SABI, sai postings)
-// For si-*, the secondary index lives in a second CF, so its blocks are plain
-// data blocks and also land in dataudi_*.
-//
-// A query that prunes every SST reads no data block, so its dataudi_miss is
-// exactly the number of UDI blobs re-read from disk — the clean probe for
-// index eviction under a budget.
-//
-// All zero unless EXP_CACHE_STATS is set (see SharedCacheStatistics).
+// Block-cache counters, read per query. All zero unless EXP_CACHE_STATS is
+// set. RocksDB charges the UDI blob as kIndexBlock but its hit/miss tickers
+// key on BlockType, where kUserDefinedIndex counts as data. keyidx_* =
+// RocksDB's own key index blocks. dataudi_* = data blocks plus UDI blobs and
+// si-* index-CF blocks. With all SSTs pruned, dataudi_miss = UDI re-reads.
 struct CacheCounters {
   uint64_t keyidx_hit = 0, keyidx_miss = 0, keyidx_bytes_insert = 0;
   uint64_t dataudi_hit = 0, dataudi_miss = 0;
@@ -124,17 +108,11 @@ struct CacheCounters {
   }
 };
 
-// Method-comparable index-I/O counters, read per query via
-// Binding::GetIndexIoStats() (experiment::Binding, binding.h). idx_reads/
-// idx_read_mb are device I/O requests/bytes issued to serve index lookups
-// this query; idx_cache_hits/idx_cache_misses are index-cache lookups.
-// Defined identically for every binding, but each binding maps its own
-// internal counters onto this schema (see bitlsm_binding.cpp,
-// sai_binding.cpp, embedded_binding.cpp) -- hit/miss COUNTS are
-// unit-different across methods (bin vs page/extent granularity), so only
-// rates and bytes are directly comparable across bindings. no-index and
-// si-* have no separate index I/O machinery and report zeros (Binding's
-// default GetIndexIoStats()).
+// Index-I/O counters from Binding::GetIndexIoStats(), read per query. reads/
+// bytes are device requests/bytes issued for index lookups. cache_hits/misses
+// are index-cache lookups whose unit differs per method, bin or page or
+// extent. Only rates and bytes compare across bindings. no-index and si-*
+// report 0.
 struct IndexIoCounters {
   uint64_t reads = 0, bytes = 0, cache_hits = 0, cache_misses = 0;
 
@@ -198,7 +176,6 @@ int main(int argc, char* argv[]) {
 
   pthread_setname_np(pthread_self(), "writer");
 
-  // Parse indexed_attrs (field names → column indices)
   auto all_columns = honk::GetTaxiColumns();
   auto col_map = honk::BuildColumnIndexMap();
   vector<uint32_t> indexed_indices;
@@ -217,8 +194,7 @@ int main(int argc, char* argv[]) {
       }
       indexed_indices.push_back(it->second);
     }
-    // Rebuild col_map and all_columns with remapped indices so that
-    // ParseFilters produces attr_idx values matching the indexed attr space.
+    // Remap col_map and all_columns to the indexed attr space for ParseFilters.
     col_map.clear();
     vector<honk::TaxiColumn> remapped_columns;
     for (uint32_t i = 0; i < indexed_indices.size(); i++) {
@@ -229,18 +205,15 @@ int main(int argc, char* argv[]) {
     all_columns = std::move(remapped_columns);
   }
 
-  // Create binding
   auto binding = experiment::CreateBinding(binding_name);
   if (!binding) {
     cerr << "Unknown binding: " << binding_name << "\n";
     return 1;
   }
 
-  // Open DB with taxi schema
   auto taxi_opts = honk::BuildTaxiBitLSMOptions(indexed_indices);
   binding->Open(argc, argv, db_path, taxi_opts);
 
-  // Prepare output
   filesystem::create_directories(output_dir);
   string workload_stem =
       filesystem::path(workload_path).stem().string();
@@ -253,7 +226,6 @@ int main(int argc, char* argv[]) {
                     file_prefix + "_thread_log.csv");
   }
 
-  // Interleave mode: single CSV, opened on first operation
   ofstream interleave_csv;
   bool in_interleave_phase = false;
   string interleave_path = output_dir + "/interleave_" +
@@ -266,7 +238,6 @@ int main(int argc, char* argv[]) {
     }
   };
 
-  // Normal mode: CSV files are created lazily — only when the first write/read occurs.
   ofstream write_csv;
   ofstream read_csv;
   auto ensure_write_csv = [&] {
@@ -291,9 +262,8 @@ int main(int argc, char* argv[]) {
     }
   };
 
-  // --- Multi-threaded write path (pre-parse → parallel write) ---
+  // Multi-threaded write path. Pre-parse every record, then write in parallel.
   if (num_threads > 1) {
-    // Phase 1: pre-parse all write records into memory
     cout << "[pre-parse] loading workload into memory...\n";
     auto parse_start = chrono::steady_clock::now();
     honk::RecordParser record_parser(indexed_indices);
@@ -317,7 +287,6 @@ int main(int argc, char* argv[]) {
     cout << "[pre-parse] " << all_items.size() << " records loaded in "
          << parse_elapsed << "ms" << endl;
 
-    // Phase 2: parallel write — each thread writes its own segment
     uint64_t total_n = all_items.size();
     std::atomic<uint64_t> total_writes{0};
     std::mutex io_mu;
@@ -386,13 +355,11 @@ int main(int argc, char* argv[]) {
     return 0;
   }
 
-  // --- Single-threaded path (existing logic) ---
-  // Prepare parsers (reusable buffers)
+  // Single-threaded path.
   honk::RecordParser record_parser(indexed_indices);
   vector<Attr> attrs;
   string payload;
 
-  // TSV dispatch
   honk::TSVReader reader(workload_path);
   honk::Operation op;
 
@@ -454,8 +421,8 @@ int main(int argc, char* argv[]) {
         auto& r = get<honk::ReadOp>(op.data);
         auto [query, attr_names, k, hint_attr] =
             honk::ParseFilters(r.json, all_columns, col_map);
-        // Oracle hint: move clauses for the most-selective attr to the front
-        // so that MapQueryToSILookups places it at si_lookups[0] for PF.
+        // Oracle hint. Move clauses for the most-selective attr to the front.
+        // MapQueryToSILookups then places it at si_lookups[0] for PF.
         if (hint_attr != UINT32_MAX) {
           auto& cg = query.clause_groups;
           std::stable_partition(cg.begin(), cg.end(),
@@ -472,8 +439,6 @@ int main(int argc, char* argv[]) {
           auto interleave_result = binding->Scan(query);
           auto t1 = chrono::high_resolution_clock::now();
           if (!interleave_result.ok) {
-            // The scan stopped on an error; recording its latency would
-            // poison the interleave curve. Fail the run instead.
             cerr << "ERROR: scan stopped on an error; aborting run\n";
             return 1;
           }
@@ -494,8 +459,7 @@ int main(int argc, char* argv[]) {
           const CpuTime cpu_before = CpuTime::Read();
           auto scan_result = binding->Scan(query);
           if (!scan_result.ok) {
-            // The scan stopped on an error; `matched` is a partial count.
-            // Fail the run instead of recording a poisoned CSV row.
+            // `matched` is partial after a failed scan.
             cerr << "ERROR: scan stopped on an error; aborting run\n";
             return 1;
           }
@@ -505,13 +469,13 @@ int main(int argc, char* argv[]) {
                 writes > 0
                     ? static_cast<double>(scan_result.matched) / writes
                     : 0.0;
-            // Counters are per query (delta across this scan); the two RSS
-            // columns are absolute, VmHWM being the peak since process start.
+            // Counters are per query, the delta across this scan. The two RSS
+            // columns are absolute, VmHWM the peak since process start.
             auto cache = CacheCounters::Read() - cache_before;
             const CpuTime cpu = CpuTime::Read() - cpu_before;
             auto idx = IndexIoCounters::Read(binding.get()) - idx_before;
-            // time_elapsed_ms and disk_read_mb truncate; the last two columns
-            // carry the same measurements before truncation.
+            // time_elapsed_ms and disk_read_mb truncate. The last two columns
+            // carry the same measurements untruncated.
             const long long disk_bytes =
                 ReadIoCounter("read_bytes") - disk_before;
             read_csv << reads << "," << k << ",\"" << attr_names << "\","

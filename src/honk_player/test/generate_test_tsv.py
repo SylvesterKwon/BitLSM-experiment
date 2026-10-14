@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a small test TSV workload for honk_player correctness testing."""
+"""Generate a small test TSV workload for honk_player."""
 
 import json
 import random
@@ -12,7 +12,7 @@ random.seed(42)
 
 NUM_WRITES = 100
 NUM_READS = 10
-PAUSE_SECONDS = 0.0  # no pause for test
+PAUSE_SECONDS = 0.0
 
 # Taxi column value generators
 def gen_record():
@@ -40,44 +40,44 @@ def gen_record():
     }
 
 
-# Queries designed to have non-trivial selectivity on 100 records
+# Queries with non-trivial selectivity on 100 records
 def gen_filters():
     filters = []
 
-    # 1. eq on payment_type (should match ~25%)
+    # eq on payment_type, ~25%
     filters.append({"filters": [{"attr": "payment_type", "op": "eq", "value": 1}]})
 
-    # 2. eq on VendorID (should match ~50%)
+    # eq on VendorID, ~50%
     filters.append({"filters": [{"attr": "VendorID", "op": "eq", "value": 2}]})
 
-    # 3. range on fare_amount
+    # range on fare_amount
     filters.append({"filters": [{"attr": "fare_amount", "op": "range", "lo": 10.0, "hi": 50.0}]})
 
-    # 4. range on trip_distance
+    # range on trip_distance
     filters.append({"filters": [{"attr": "trip_distance", "op": "range", "lo": 1.0, "hi": 10.0}]})
 
-    # 5. eq + range (2 attrs)
+    # eq + range, 2 attrs
     filters.append({"filters": [
         {"attr": "payment_type", "op": "eq", "value": 1},
         {"attr": "fare_amount", "op": "range", "lo": 5.0, "hi": 100.0},
     ]})
 
-    # 6. in on passenger_count
+    # in on passenger_count
     filters.append({"filters": [{"attr": "passenger_count", "op": "in", "values": [1, 2]}]})
 
-    # 7. range on tip_amount
+    # range on tip_amount
     filters.append({"filters": [{"attr": "tip_amount", "op": "range", "lo": 0.0, "hi": 10.0}]})
 
-    # 8. eq on store_and_fwd_flag
+    # eq on store_and_fwd_flag
     filters.append({"filters": [{"attr": "store_and_fwd_flag", "op": "eq", "value": "N"}]})
 
-    # 9. multi-attr: VendorID + trip_distance range
+    # VendorID eq + trip_distance range
     filters.append({"filters": [
         {"attr": "VendorID", "op": "eq", "value": 1},
         {"attr": "trip_distance", "op": "range", "lo": 0.0, "hi": 15.0},
     ]})
 
-    # 10. range on total_amount
+    # range on total_amount
     filters.append({"filters": [{"attr": "total_amount", "op": "range", "lo": 20.0, "hi": 150.0}]})
 
     return filters
@@ -88,13 +88,11 @@ def main():
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
 
     with open(out_path, "w") as f:
-        # Write 100 records
         for _ in range(NUM_WRITES):
             pk = str(uuid.uuid4())
             record = gen_record()
             f.write(f"w\t{pk}\t{json.dumps(record)}\n")
 
-        # 10 read queries
         for filt in gen_filters():
             f.write(f"r\t{json.dumps(filt)}\n")
 

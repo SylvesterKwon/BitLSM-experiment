@@ -2,9 +2,8 @@
 """
 Per-query SABI candidate counts for the BitLSM-format DBs of a read param set.
 
-Runs build/bin/candidate_count (offline, untimed) for every workload x
-bitlsm / bitlsm-global combination of the param set, against the same DB paths
-run.py reads. Each CSV joins honk_player's read CSV on query_id.
+Runs candidate_count offline against the DBs run.py reads. The DBs must
+exist. Each output CSV joins honk_player's read CSV on query_id.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/count_candidates.py \

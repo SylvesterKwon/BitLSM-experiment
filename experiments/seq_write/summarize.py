@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 """Reduce a sequential-write master CSV to one row per run.
 
-run.py appends a checkpoint row every 1M records, so a sweep's master CSV is
-mostly progress rows: the run's own result is the last row of each block, the
-only one carrying db_size_bytes (the DB is measured once, after the run).
-This keeps those rows and drops the rest, leaving one row per (method, a).
+Keeps each run's last row, the one carrying db_size_bytes, and drops the
+progress rows.
 
-The attribute count is emitted as 'a', matching the schema names the sweep
-runs over (default_a16); master CSVs old enough to carry a schema stem instead
-of attr_count are read through the same column.
-
-time_elapsed_ms is the Put loop alone and drain_ms the post-ingest wait, so the
-ingest costs their sum; total_ms carries it, because a table built by hand from
-the two is a subtraction away from crediting a method for work it did in the
-background. The parts stay, since which of the two an index pays in is the
-difference between si-* and BitLSM. A run with no drain_ms (a killed run's last
-checkpoint, or a CSV from before the column) gets an empty total_ms rather than
-a total that quietly means the Put loop only.
+Columns:
+    a: attribute count (attr_count, or the schema stem's aN in older CSVs)
+    time_elapsed_ms: the Put loop
+    drain_ms: the post-ingest wait
+    total_ms: their sum, empty when drain_ms is missing
 
 Usage:
     python3 experiments/seq_write/summarize.py <result_dir_or_master_csv>
@@ -64,11 +56,7 @@ def attr_value(row):
 
 
 def total_ms(row):
-    """Put loop plus drain, the run's whole ingest cost.
-
-    Empty when either part is missing or unparseable, so a partial row never
-    reads as a complete total.
-    """
+    """Put loop plus drain. Empty when either part is missing."""
     try:
         return str(int(row["time_elapsed_ms"]) + int(row["drain_ms"]))
     except (KeyError, TypeError, ValueError):
@@ -95,8 +83,7 @@ def collect(master_csv):
                 pending = None
             else:
                 pending = out
-        # A run killed mid-flight never got its db_size_bytes row; keep its
-        # last checkpoint so the sweep's tail is not silently missing.
+        # A killed run has no db_size_bytes row. Keep its last checkpoint.
         if pending is not None:
             print("[warn] last run has no final row — "
                   "keeping its last checkpoint, db_size_bytes empty")

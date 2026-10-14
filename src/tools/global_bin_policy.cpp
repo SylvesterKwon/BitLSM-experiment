@@ -1,18 +1,8 @@
-// Oracle bin policy for the global-bins ablation (bitlsm-global binding).
-//
-// Feeds every row of a write workload through GlobalSABIBuilder with no
-// policy -- the core SABI builder's own code -- as if the whole dataset were
-// one SST, and saves the binning that produces: per attribute the bin count
-// the attr_num / rho greedy allots over the full data, the equi-depth range
-// boundaries, and the categorical value -> bin table. Rows are encoded exactly
-// as BitLSM::Put encodes them, so the policy lives in the same byte domain as
-// the SSTs it will be applied to.
-//
-//   global_bin_policy --workload workloads/<write>.tsv \
-//       --indexed_attrs PULocationID,... --rho 0.001 --output <policy.bin>
-//
-// Also writes <output>.txt, a readable summary of the bin counts and range
-// ends.
+// Oracle bin policy for the bitlsm-global binding. Feeds every row of a write
+// workload through GlobalSABIBuilder as one SST and saves the resulting
+// binning: per-attribute bin counts from the attr_num / rho greedy, equi-depth
+// range boundaries, and the categorical value -> bin table. Rows are encoded
+// as BitLSM::Put encodes them. Also writes <output>.txt, a readable summary.
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -92,9 +82,7 @@ int main(int argc, char* argv[]) {
   std::string payload, value;
   uint64_t rows = 0;
   while (reader.Next(op)) {
-    // An update would need newest-wins deduplication to describe the final
-    // data; the write workloads this serves have none, so refuse rather than
-    // bin stale versions.
+    // Updates would need newest-wins deduplication.
     if (op.type != honk::OpType::WRITE) {
       std::cerr << "Only write-only workloads are supported (found a "
                    "non-write operation at row " << rows << ")\n";

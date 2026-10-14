@@ -6,7 +6,7 @@
 #include <queue>
 #include <string>
 
-// PK-list slice reader
+// Reader over a PK list: [fixed32 count][length-prefixed slice]...
 class IndexStreamReader {
 public:
   IndexStreamReader(const rocksdb::Slice* slice) : cnt_(0), valid_(false) {
@@ -36,9 +36,9 @@ public:
   uint32_t RemainingCount() const { return (valid_ ? 1 : 0) + cnt_; }
 
 private:
-  rocksdb::Slice data_;    // Left datastream
-  rocksdb::Slice current_; // Current item
-  uint32_t cnt_;           // # of left item in data_
+  rocksdb::Slice data_;    // remaining stream
+  rocksdb::Slice current_; // current item
+  uint32_t cnt_;           // items left in data_
   bool valid_;
 };
 
@@ -62,7 +62,7 @@ inline void EncodeIndexValue(const std::vector<rocksdb::Slice>* src,
   }
 }
 
-// Merge multiple index value
+// K-way merge of sorted PK lists, deduplicated.
 inline void MergeIndexValue(const std::vector<rocksdb::Slice>& operand_list,
                             std::string* dest) {
   uint32_t size_sum = 0;
@@ -76,10 +76,9 @@ inline void MergeIndexValue(const std::vector<rocksdb::Slice>& operand_list,
     iter_list.emplace_back(&operand);
   }
 
-  // PQ node definition
   struct HeapNode {
-    rocksdb::Slice val; // Slice value
-    uint32_t idx;       // Index of iterator list
+    rocksdb::Slice val;
+    uint32_t idx;       // index into iter_list
     bool operator>(const HeapNode& other) const {
       return val.compare(other.val) > 0;
     }
@@ -88,19 +87,17 @@ inline void MergeIndexValue(const std::vector<rocksdb::Slice>& operand_list,
   std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<HeapNode>>
       pq;
 
-  // Push first value from each iterator
   for (uint32_t i = 0; i < iter_list.size(); ++i) {
     if (iter_list[i].Valid())
       pq.push({iter_list[i].Current(), i});
   }
 
-  rocksdb::PutFixed32(dest, 0); // This will be replaced as actual cnt
+  rocksdb::PutFixed32(dest, 0); // patched with the final count below
   uint32_t cnt = 0;
 
   rocksdb::Slice last_val; // to remove duplicates
   bool is_first = true;
 
-  // K-Way Merge Loop
   while (!pq.empty()) {
     HeapNode top = pq.top();
     pq.pop();
@@ -122,7 +119,7 @@ inline void MergeIndexValue(const std::vector<rocksdb::Slice>& operand_list,
   rocksdb::EncodeFixed32(reinterpret_cast<char*>(dest->data()), cnt);
 }
 
-// Merge two index value
+// Two-way merge of sorted PK lists, deduplicated.
 inline void MergeIndexValue(const rocksdb::Slice* a, const rocksdb::Slice* b,
                             std::string* dest) {
   dest->reserve(a->size() + b->size());
@@ -145,10 +142,9 @@ inline void MergeIndexValue(const rocksdb::Slice* a, const rocksdb::Slice* b,
     ++cnt;
   }
   if (iterA.Valid()) {
-    // Put current value
     rocksdb::PutLengthPrefixedSlice(dest, iterA.Current());
     cnt++;
-    // Put remaining raw value
+    // The rest of the stream is already encoded. Append it raw.
     cnt += iterA.RemainingCount() - 1;
     rocksdb::Slice rest = iterA.RestRawData();
     dest->append(rest.data(), rest.size());
@@ -163,9 +159,8 @@ inline void MergeIndexValue(const rocksdb::Slice* a, const rocksdb::Slice* b,
   rocksdb::EncodeFixed32(reinterpret_cast<char*>(dest->data()), cnt);
 }
 
-// ---------- Order-preserving double encoding ----------
-// IEEE 754 bit trick: flip sign bit for positives, flip all bits for negatives.
-// Result: memcmp on 8-byte encoded form == numeric < on doubles.
+// Order-preserving double encoding. Flip the sign bit for positives, all bits
+// for negatives, big-endian. memcmp on the 8 bytes gives numeric order.
 
 inline void EncodeDoubleOrderPreserving(double val, char* out) {
   uint64_t bits;
@@ -174,7 +169,6 @@ inline void EncodeDoubleOrderPreserving(double val, char* out) {
     bits = ~bits;                    // negative: flip all
   else
     bits ^= (uint64_t{1} << 63);    // positive: flip sign bit
-  // big-endian
   for (int i = 7; i >= 0; --i) {
     out[i] = static_cast<char>(bits & 0xFF);
     bits >>= 8;
@@ -200,23 +194,23 @@ inline std::string EncodeDoubleForSIKey(double val) {
   return s;
 }
 
-// Encode into a reusable buffer (hot-path friendly)
+// Reusable-buffer overload, no allocation.
 inline void EncodeDoubleForSIKey(double val, std::string& out) {
   out.resize(8);
   EncodeDoubleOrderPreserving(val, out.data());
 }
 
-// Return SI key (string attribute value)
+// SI key: idx_no space-padded to idx_no_prefix_size, then the raw string value.
 inline std::string GetInternalSIKey(uint32_t idx_no, const rocksdb::Slice& key,
                                     uint32_t idx_no_prefix_size = 4) {
   std::string res = std::to_string(idx_no);
   assert(res.size() <= idx_no_prefix_size);
-  res.resize(idx_no_prefix_size, ' '); // Add padding to make it fix-sized
+  res.resize(idx_no_prefix_size, ' ');
   res += key.ToStringView();
   return res;
 }
 
-// Return SI key (double attribute value, order-preserving)
+// SI key: padded idx_no, then the 8-byte order-preserving double.
 inline std::string GetInternalSIKey(uint32_t idx_no, double sk_value,
                                     uint32_t idx_no_prefix_size = 4) {
   std::string res = std::to_string(idx_no);
@@ -228,8 +222,7 @@ inline std::string GetInternalSIKey(uint32_t idx_no, double sk_value,
   return res;
 }
 
-// Get i-th token of given string and delimiter. Returns empty string if there's
-// no i-th token
+// i-th delimited token of str, empty if there is none.
 inline std::string_view GetIthToken(std::string_view str, int index,
                                     char delim = ',') {
   size_t start = 0;

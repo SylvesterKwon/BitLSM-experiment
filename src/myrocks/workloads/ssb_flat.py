@@ -1,22 +1,21 @@
-"""SSB denormalized (lineorder_flat) workload — the initial-scope benchmark.
+"""SSB denormalized (lineorder_flat) workload.
 
-Generated workload (harness plan D5): third_party/ssb-dbgen (pinned submodule)
-emits the 5 normalized .tbl files for a scale factor; an offline streaming
-join materializes lineorder_flat as a single pipe-delimited file that all
-three engines load byte-identically. Flat column set follows ClickHouse's
-lineorder_flat (incl. materialized date attributes D_YEAR/D_YEARMONTHNUM/
-D_YEARMONTH/D_WEEKNUMINYEAR) so all 13 queries are sargable single-table
-conjunctive selections. LO_ORDERDATE stays an integer datekey (yyyymmdd).
+Generated set: third_party/ssb-dbgen (pinned submodule) emits the 5
+normalized .tbl files for a scale factor. A streaming join materializes
+lineorder_flat as one pipe-delimited file. All engines load that file
+byte-identically. The flat column set follows ClickHouse's lineorder_flat,
+incl. D_YEAR/D_YEARMONTHNUM/D_YEARMONTH/D_WEEKNUMINYEAR. All 13 queries are
+single-table conjunctive selections. LO_ORDERDATE is an integer datekey
+(yyyymmdd). Filter-target dim strings are VARBINARY on all engines:
+BITLSM_INDEX takes binary strings.
 
-Index layouts (harness plan D6, flat reinterpretation):
-  std          — composite PK only (auto has nothing but scans; lower ref)
-  sk_v1        — std + one SK per filter column (index_merge arena)
-  bi_v1        — std + BITLSM_INDEX over the same filter columns (bitlsm)
-  composite_v1 — std + per-template optimal composites (COMPOSITE_INDEXES);
-                 upper bound on any realistic SK configuration
-
-Filter-target dim strings are VARBINARY on ALL engines (BITLSM_INDEX takes
-binary strings; identical schema keeps the comparison fair).
+Index layouts:
+  std          composite PK only
+  sk_v1        std + one SK per filter column
+  bi_v1        std + BITLSM_INDEX over the same filter columns (bitlsm)
+  sk_bi_v1     sk_v1 + bi (bitlsm)
+  composite_v1 std + per-template composites (COMPOSITE_INDEXES), SK upper
+               bound
 """
 
 import hashlib
@@ -35,7 +34,7 @@ QUERY_DIR = os.path.join(REPO_ROOT, "workloads", "sql", "ssb_flat", "queries")
 
 FLATTEN_VERSION = 1  # bump on any change to the flat schema/join logic
 
-# (column, type, not_null) — order == on-disk column order of the flat file.
+# (column, type, not_null). Order == on-disk column order of the flat file.
 FLAT_COLUMNS = [
     ("LO_ORDERKEY", "BIGINT", True),
     ("LO_LINENUMBER", "INT", True),
@@ -81,24 +80,13 @@ FLAT_COLUMNS = [
     ("D_WEEKNUMINYEAR", "TINYINT", True),
 ]
 
-# Union of predicate columns across the 13 flat queries (D6 sk/bi target).
-# Filter columns whose key part is declared ORDERED in the BITLSM_INDEX.
-#
-# Declared, then checked against the queries (check_range_columns, called where
-# the index is built). The rule is not a judgment: a binary column needs ORDERED
-# exactly when some query compares it with a non-equality operator. Declaring it
-# anyway keeps the set reviewable and catches a regex that misses a query shape
-# -- a derived-only set would drop the hint silently in that case.
-#
-# A BITLSM key part is kEquality by default on a binary column: bins cut by a
-# frequency-balanced value dictionary, which serves `=` and cannot express a
-# range. Only P_BRAND is queried with one (Q2.2, `P_BRAND BETWEEN ... AND ...`);
-# every other filter column takes equality, and the numeric ones (D_YEAR,
-# LO_DISCOUNT, LO_QUANTITY, D_YEARMONTHNUM, D_WEEKNUMINYEAR) are kRange by
-# default already. Declaring only what needs it keeps every other column's bins
-# exactly as they were, so the rest of the sweep stays comparable.
+# Filter columns whose BITLSM key part is declared ORDERED. A binary key part
+# is kEquality by default and cannot express a range. A binary column needs
+# ORDERED when some query ranges over it. Only P_BRAND does (Q2.2 BETWEEN).
+# Checked against the queries in create_table_sql.
 BITLSM_RANGE_COLUMNS = {"P_BRAND"}
 
+# Union of predicate columns across the 13 flat queries.
 FILTER_COLUMNS = [
     "D_YEAR", "D_YEARMONTHNUM", "D_WEEKNUMINYEAR",
     "LO_DISCOUNT", "LO_QUANTITY",
@@ -107,19 +95,11 @@ FILTER_COLUMNS = [
     "C_REGION", "C_NATION", "C_CITY",
 ]
 
-# composite_v1 composites — every query template gets a composite over
-# exactly its sargable predicate columns (equality columns leading, the
-# range column last; later range columns stay in the key as in-index
-# filters). Duplicate column sets collapse (q2_2/q2_3 -> comp_05), and an
-# index is omitted when its full sargable prefix is preserved verbatim as
-# the leading prefix of another (q4_1 rides comp_10's 3-prefix). This is
-# the query-specific-best-configuration candidate set [Chaudhuri &
-# Narasayya, VLDB'97] with index-preserving prefix merges [ICDE'99] — an
-# upper bound on any realistic SK configuration, so read wins against it
-# transfer to every weaker real-world layout.
-# (name, columns, query templates it was designed for). The query list is
-# data, not a comment, because plan=force_composite binds against it: a
-# stale comment would silently measure the wrong index.
+# composite_v1: one composite per query template over its sargable predicate
+# columns, equality columns first, range column last. Duplicates collapse.
+# An index whose columns are a leading prefix of another is omitted. Entries
+# are (name, columns, templates). plan=force_composite binds against the
+# template list.
 COMPOSITE_INDEXES = [
     ("comp_01", ["D_YEAR", "LO_DISCOUNT", "LO_QUANTITY"], ["q1_1"]),
     ("comp_02", ["D_YEARMONTHNUM", "LO_DISCOUNT", "LO_QUANTITY"], ["q1_2"]),
@@ -138,7 +118,7 @@ COMPOSITE_INDEXES = [
 COMPOSITE_FOR_QUERY = {f"ssbflat_{q}": name
                        for name, _, qs in COMPOSITE_INDEXES for q in qs}
 
-# Canonical dbgen row counts, verified 2026-07-17 @ submodule pin (SF1).
+# Canonical dbgen row counts at the submodule pin (SF1).
 EXPECTED_TBL_ROWS_SF1 = {
     "customer": 30_000, "part": 200_000, "supplier": 2_000,
     "date": 2_557, "lineorder": 6_001_215,
@@ -187,8 +167,8 @@ class SsbFlatWorkload(Workload):
                            capture_output=True)
 
     def _ensure_flat(self, log=print):
-        """Streaming join: dims into memory (SF-proportional but small),
-        lineorder streamed once. Deterministic given (.tbl set, version)."""
+        """Streaming join. Dims in memory, lineorder streamed once. Deterministic
+        given the .tbl set and FLATTEN_VERSION."""
         if os.path.exists(self.flat_path):
             return
         self._ensure_tbls()
@@ -216,9 +196,8 @@ class SsbFlatWorkload(Workload):
                 lo = line.rstrip("\n").rstrip("|").split("|")
                 c, s, p = cust[lo[2]], supp[lo[4]], part[lo[3]]
                 d = date[lo[5]]
-                # C_(NAME..MKTSEGMENT)=c[1:8], S_(NAME..PHONE)=s[1:7],
-                # P_(NAME..CONTAINER)=p[1:9], D_YEAR=d[4],
-                # D_YEARMONTHNUM=d[5], D_YEARMONTH=d[6], D_WEEKNUMINYEAR=d[11]
+                # c[1:8]=C_NAME..C_MKTSEGMENT, s[1:7]=S_NAME..S_PHONE,
+                # p[1:9]=P_NAME..P_CONTAINER, d[4,5,6,11]=D_YEAR..D_WEEKNUMINYEAR
                 fout.write("|".join(
                     lo + c[1:8] + s[1:7] + p[1:9]
                     + [d[4], d[5], d[6], d[11]]) + "\n")
@@ -241,8 +220,8 @@ class SsbFlatWorkload(Workload):
     # ---- Workload interface ------------------------------------------------
 
     def verify_data(self):
-        """Generated workload: ensure the flat file exists (generating it if
-        needed) and matches its recorded meta hash."""
+        """Ensure the flat file exists, generating it if needed, and matches
+        its recorded meta hash."""
         self._ensure_flat()
         with open(self.flat_path + ".meta.json") as f:
             meta = json.load(f)
@@ -322,8 +301,7 @@ class SsbFlatWorkload(Workload):
         return [c for c, _, _ in FLAT_COLUMNS]
 
     def parse_row(self, line: bytes):
-        # Bytes, not str: the connector then sends them unconverted, matching
-        # load_sql's byte-for-byte passthrough (see writer_proc).
+        # Bytes: the connector sends them unconverted.
         return tuple(line.rstrip(b"\n").split(b"|"))
 
     def total_rows(self):

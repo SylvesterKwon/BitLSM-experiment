@@ -1,15 +1,11 @@
 """Primary-key generation.
 
-Two modes:
-  - "uuid": random UUIDv4. The PK is uncorrelated with any attribute, so after
-    LSM compaction (which sorts by PK) every SST block holds a uniform random
-    sample of rows -> zone maps on continuous attributes cannot prune.
-  - "ulid": ULID whose 48-bit timestamp is the row's tpep_pickup_datetime. The
-    Crockford base32 string sorts lexicographically == chronologically, so the
-    PK is correlated with pickup time. After compaction, SST blocks become
-    time-contiguous -> zone maps prune pickup/dropoff range queries (the
-    "time-correlated" regime). The 80-bit randomness is drawn from the seeded
-    RNG (not os.urandom) so generation stays reproducible.
+"uuid": random UUIDv4, uncorrelated with every attribute. After compaction
+each SST block is a uniform row sample and zone maps on continuous
+attributes cannot prune. "ulid": ULID whose 48-bit timestamp is the row's
+tpep_pickup_datetime. Keys sort chronologically. SST blocks are
+time-contiguous and zone maps prune pickup/dropoff ranges. ULID random bits
+come from the seeded RNG.
 """
 
 from __future__ import annotations
@@ -25,12 +21,9 @@ _MAX_ULID_MS = (1 << 48) - 1
 
 
 def pickup_ms_from_value(v) -> int:
-    """Epoch milliseconds for a row's pickup value (Timestamp or epoch seconds).
-
-    Invalid / missing / pre-1970 values clamp to 0 (they sort to the front;
-    such rows are data-quality garbage anyway). The result is always a valid
-    ULID timestamp in [0, 2**48).
-    """
+    """Epoch milliseconds for a row's pickup value, a Timestamp or epoch
+    seconds. Invalid, missing or pre-1970 values clamp to 0. Result in
+    [0, 2**48)."""
     try:
         if isinstance(v, pd.Timestamp):
             if pd.isna(v):
@@ -49,7 +42,7 @@ def pickup_ms_from_value(v) -> int:
 
 
 class PKGenerator:
-    """Generates string primary keys for one of the two modes above."""
+    """String primary keys for one of the two modes above."""
 
     def __init__(self, mode: str):
         if mode not in ("uuid", "ulid"):
@@ -66,11 +59,9 @@ class PKGenerator:
         return ulid.from_bytes(ts.to_bytes(6, "big") + rng.bytes(10)).str
 
     def many(self, pickup_ms: np.ndarray, rng: np.random.Generator) -> list[str]:
-        """Batch of PKs, one per element of `pickup_ms` (ignored in uuid mode).
-
-        uuid mode consumes the RNG identically to the legacy code path
-        (`rng.bytes(16 * n)`) so existing uuid workloads reproduce byte-for-byte.
-        """
+        """Batch of PKs, one per element of `pickup_ms`, ignored in uuid mode.
+        uuid mode draws all bytes in one `rng.bytes(16 * n)` call. Changing that
+        changes every uuid trace."""
         n = len(pickup_ms)
         if self.mode == "uuid":
             raw = rng.bytes(16 * n)

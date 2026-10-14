@@ -1,10 +1,8 @@
 #pragma once
-// Corresponds to the embedded baseline's iterator stack
-// (src/bindings/embedded/embedded_iterator.h), itself a port of BitLSM's
-// bit_lsm_iterator.h. Differences for SAI: an SAIPlan (chosen index facts) is
-// threaded down to SAITableIterator, which replaces block-pruning-and-scan with
-// posting-intersection candidate generation (Cassandra SAI architecture: index
-// search -> candidate primary keys -> materialize -> post-filter).
+// Iterator stack for the SAI baseline. An SAIPlan of chosen index facts is
+// threaded down to SAITableIterator, which replaces block pruning with posting
+// intersection, as in Cassandra SAI: index search -> candidate keys ->
+// materialize -> post-filter.
 #include <bit_lsm_query.h>
 #include <bit_lsm_shadow_check.h>
 #include <cstdint>
@@ -24,18 +22,14 @@
 
 namespace experiment::sai {
 
-// Source level reported by iterators whose row came from a memtable rather
-// than an SST. Mirrors BitLSM's kMemtableSourceLevel.
+// Source level reported for memtable rows.
 inline constexpr int kMemtableSourceLevel = -1;
 
 class SAIInternalIterator {
  protected:
   bool valid_ = false;
-  // OK unless iteration hit an error. Sticky: once an iterator fails it stays
-  // failed, because the failure (a SAI block that will not load) is not
-  // recoverable by re-seeking the same iterator. Every layer must therefore
-  // distinguish "!Valid() and OK" (exhausted) from "!Valid() and !OK"
-  // (stopped early), never treating the latter as end-of-data.
+  // Sticky once non-OK. !Valid() means exhausted when OK and stopped early
+  // when not.
   rocksdb::Status status_;
 
  public:
@@ -46,14 +40,12 @@ class SAIInternalIterator {
   virtual rocksdb::Status status() const { return status_; }
   virtual rocksdb::Slice key() const = 0;
   virtual rocksdb::Slice value() const = 0;
-  // Provenance of the current row, used by SAIIterator's shadow check to
-  // decide whether the authoritative MultiGet can be skipped. Defaults suit a
-  // memtable source, which has no file and whose rows the checker probes
-  // directly. Mirrors BitLSM's SABIInternalIterator (PR #41).
+  // Provenance of the current row, for SAIIterator's shadow check. Defaults
+  // are for a memtable.
   virtual int SourceLevel() const { return kMemtableSourceLevel; }
   virtual uint64_t SourceFileNumber() const { return 0; }
-  // True when a newer version of this row exists in the SAME file, which the
-  // checker cannot see: it deliberately ignores the candidate's own file.
+  // True when a newer version of this row exists in the same file. The shadow
+  // checker skips the candidate's own file.
   virtual bool SourceHasNewerVersion() const { return false; }
 };
 
@@ -63,14 +55,11 @@ class SAILevelIterator;
 class SAITableIterator;
 class SAIMemTableIterator;
 
-// Memtable scan + exact predicate evaluation (design D1: no memtable term
-// index; corresponds to the embedded baseline's EmbeddedMemTableIterator).
+// Memtable scan with full predicate evaluation. Memtables have no index.
 class SAIMemTableIterator : public SAIInternalIterator {
  private:
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
+  bit_lsm::ValueLayout layout_{options_};  // built once, see SAICodec
   rocksdb::MemTable* mem_;
   bit_lsm::BitLSMQuery query_;
   rocksdb::Arena arena_;
@@ -87,52 +76,36 @@ class SAIMemTableIterator : public SAIInternalIterator {
   rocksdb::Slice value() const override;
 };
 
-// Per-SST iterator. Index mode (plan.full_scan == false): open posting cursors
-// for the chosen facts, intersect, fetch candidate rows by (block, ordinal) —
-// NO full-query evaluation here; the post-filter lives in SAIIterator's
-// MultiGet cross-check (corresponds to Cassandra's FilterTree re-verification,
-// plan/StorageAttachedIndexSearcher.java:497-578). Full-scan mode
-// (plan.full_scan == true): scan every block and evaluate exactly, identical
-// to EmbeddedTableIterator's candidate-block scan.
+// Per-SST iterator. Index mode (plan.full_scan == false): intersect posting
+// cursors for the chosen facts and fetch candidate rows by (block, ordinal).
+// The full-query post-filter runs in SAIIterator's MultiGet cross-check.
+// Full-scan mode: scan every block and evaluate the full query.
 class SAITableIterator : public SAIInternalIterator {
  private:
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
+  bit_lsm::ValueLayout layout_{options_};  // built once, see SAICodec
   rocksdb::BlockBasedTable* bbt_;
-  // Holds the SAI entry (and its parsed SAIIndexReader) for this iterator's
-  // lifetime: a block cache pin when cache_index_and_filter_blocks is on
-  // (evictable after release), or an unowned reference to the table-lifetime
-  // pin in Rep when off. Either way valid only while the table reader stays
-  // alive. Declared before every member that references reader state (the
-  // posting/cont cursors point into the reader's blob) — members are
-  // destroyed in reverse order, so this must die last.
+  // Pins the SAI entry and its SAIIndexReader for this iterator's lifetime.
+  // Declared first so cursors into the reader's blob are destroyed before it.
   rocksdb::CachableEntry<rocksdb::Block_kUserDefinedIndex> udi_entry_;
-  SAIIndexReader* idx_ = nullptr;  // points into udi_entry_; null on failure
+  SAIIndexReader* idx_ = nullptr;  // points into udi_entry_, null on failure
   bit_lsm::BitLSMQuery query_;
   SAIPlan plan_;
 
   std::unique_ptr<RowCursor> cursor_;  // index mode: candidate rowId stream
   int32_t cur_block_idx_ = -1;         // full-scan mode block cursor
-  // Index mode: the rowId stream drained into (block, ordinal) pairs at
-  // construction, so the candidate block set is known before the first read.
-  // Parallel arrays in candidate order; cand_pos_ is the scan's cursor.
+  // Index mode: the rowId stream drained into parallel (block, ordinal) arrays
+  // at construction. cand_pos_ is the scan position.
   std::vector<uint32_t> cand_block_;
   std::vector<uint32_t> cand_ordinal_;
   size_t cand_pos_ = 0;
 
   std::unique_ptr<rocksdb::DataBlockIter> biter_;
-  // RocksDB's standard adaptive readahead for this scan's data block reads,
-  // the same mechanism BlockBasedTableIterator uses and the one BitLSM wired
-  // into SABITableIterator (BitLSM PR #38). Its FilePrefetchBuffer is created
-  // lazily by PrefetchIfNeeded once the block access pattern turns
-  // near-sequential, so a sparse candidate set never triggers readahead.
+  // RocksDB's adaptive readahead for data block reads. Its buffer is created
+  // once accesses turn near-sequential. A sparse candidate set does not
+  // trigger it.
   rocksdb::BlockPrefetcher block_prefetcher_;
-  // Same queue BitLSM's scan uses (block_prefetch_queue.h). MaterializeCandidates
-  // already drains the posting intersection before the first block is read, so
-  // the block set is known here too and the two methods differ in what they
-  // select, not in how they fetch it.
+  // Explicit prefetch of the candidate blocks, all known before the first read.
   std::vector<std::pair<uint32_t, rocksdb::BlockHandle>> prefetch_targets_;
   bit_lsm::BlockPrefetchQueue prefetch_queue_;
   size_t prefetch_pos_ = 0;
@@ -140,25 +113,25 @@ class SAITableIterator : public SAIInternalIterator {
   std::vector<rocksdb::PinnableSlice> values_buf_;
   int32_t buf_idx_ = 0;
 
-  // Whether the block walk must record in-file shadowing; only the shadow
-  // check needs it, so a scan without it pays nothing.
+  // Record in-file shadowing during the block walk. Only the shadow check
+  // needs it.
   bool track_source_versions_ = false;
   int source_level_ = kMemtableSourceLevel;
   uint64_t file_number_ = 0;
-  // A range tombstone in this file can cover a row without leaving a point
-  // entry, and neither the block walk nor ShadowChecker (which skips the
-  // candidate's own file) can see it. Such a file is never provably clean.
+  // A range tombstone can cover a row without a point entry. Neither the block
+  // walk nor ShadowChecker sees it, so every row of such a file counts as
+  // shadowed.
   bool source_has_range_del_ = false;
-  // Parallel to keys_buf_: 1 when a newer version of that row was seen
-  // earlier in the same block (or could not be ruled out).
+  // Parallel to keys_buf_. 1 when a newer version of that row was seen earlier
+  // in the same block or could not be ruled out.
   std::vector<uint8_t> shadowed_buf_;
   // Previous entry's user key, copied because the block iterator decodes keys
-  // in place and Next() overwrites the buffer.
+  // in place.
   std::string prev_user_key_;
 
   void BuildCursor();          // index mode ctor helper
   void MaterializeCandidates();  // index mode: drain cursor to (block, ord)
-  void LoadNextBlockScan();    // full-scan mode (EmbeddedTableIterator port)
+  void LoadNextBlockScan();    // full-scan mode
   void LoadNextBlockIndexed(); // index mode: next block holding candidates
 
  public:
@@ -178,10 +151,7 @@ class SAITableIterator : public SAIInternalIterator {
     if (!track_source_versions_) return false;
     return source_has_range_del_ || shadowed_buf_[buf_idx_] != 0;
   }
-  // Carry the adaptive-readahead ramp across the files of a level scan, the
-  // way LevelIterator hands ReadaheadFileInfo between BlockBasedTableIterators
-  // so a new file resumes at the ramped readahead size instead of 8K
-  // (BitLSM PR #39).
+  // Carry the adaptive-readahead ramp across the files of a level scan.
   void GetReadaheadState(rocksdb::ReadaheadFileInfo* readahead_file_info);
   void SetReadaheadState(rocksdb::ReadaheadFileInfo* readahead_file_info);
 };
@@ -213,8 +183,8 @@ class SAILevelIterator : public SAIInternalIterator {
   uint32_t cur_file_idx_;
   rocksdb::TableCache::TypedHandle* cur_table_handle_;
   SAITableIterator* cur_sti_;
-  // Readahead state of the last file whose scan built a prefetch buffer,
-  // handed to each newly opened file so the ramp survives file switches.
+  // Readahead state of the last file that built a prefetch buffer, handed to
+  // each newly opened file.
   rocksdb::ReadaheadFileInfo readahead_file_info_;
   bool track_source_versions_;
   void LoadFile(size_t idx);
@@ -269,10 +239,8 @@ class SAIMergingIterator : public SAIInternalIterator {
   }
 };
 
-// Top-level iterator: global key-order merge, dedup (newest version first),
-// candidate materialization via MultiGet + full-query re-verification.
-// The MultiGet + SAICodec::Evaluate step corresponds to Cassandra SAI's row
-// materialization + FilterTree post-filter over ALL predicates.
+// Top-level iterator: global key-order merge, dedup keeping the newest
+// version, candidate materialization via MultiGet, full-query re-verification.
 class SAIIterator : public SAIInternalIterator {
  private:
   rocksdb::DB* db_;
@@ -283,9 +251,7 @@ class SAIIterator : public SAIInternalIterator {
   rocksdb::SuperVersion* sv_;
   SAIMergingIterator* smi_;
   bit_lsm::BitLSMOptions options_;
-  // Derived from the schema once: the row codec takes a cached
-  // layout, and building one per row costs four vector allocations.
-  bit_lsm::ValueLayout layout_{options_};
+  bit_lsm::ValueLayout layout_{options_};  // built once, see SAICodec
   bit_lsm::BitLSMQuery query_;
   int intersection_limit_;
   SAIPlan plan_;
@@ -294,21 +260,16 @@ class SAIIterator : public SAIInternalIterator {
   uint32_t batch_cur_idx_ = 0;
   std::string latest_user_key_added;
 
-  // Shadow check (port of BitLSM PR #41): a candidate the scan already read is
-  // the answer unless a newer version may live somewhere the per-SST scan
-  // cannot see, so only the unprovable ones need the MultiGet re-fetch. Unlike
-  // BitLSM and the embedded baseline, the post-filter still runs on every
-  // clean row here: index mode deliberately leaves full-query evaluation to
-  // this cross-check (design 5.3), so skipping the fetch must not skip the
-  // predicate -- it just evaluates the row the scan already read.
+  // Shadow check. Only candidates that may have a newer version outside the
+  // scan's view are re-fetched. Every row is still post-filtered.
   std::unique_ptr<bit_lsm::ShadowChecker> checker_;
   // Owns the ScanContext the checker holds by reference.
   std::unique_ptr<bit_lsm::ScanContext> scan_ctx_;
   bool check_enabled_ = false;
-  // Whole-scan authority: on a settled DB no candidate can be shadowed at all,
-  // so entire batches skip the re-fetch without any per-key probing.
+  // Set on a settled DB, where no candidate can be shadowed. Batches then skip
+  // the re-fetch without per-key probing.
   bool authoritative_scan_ = false;
-  // Reused per batch so the candidate loop allocates nothing steady-state.
+  // Reused across batches.
   std::vector<std::string> candidate_keys_;
   std::vector<std::string> candidate_values_;
   std::vector<rocksdb::SequenceNumber> candidate_seqnos_;
@@ -319,7 +280,7 @@ class SAIIterator : public SAIInternalIterator {
   uint64_t checked_keys_ = 0;
   uint64_t skipped_keys_ = 0;
 
-  void BuildPlan();  // ranking pass; full_scan is the no-usable-facts placeholder
+  void BuildPlan();  // ranking pass, full_scan when no usable facts
   void FetchNextBatch(uint32_t batch_size);
 
  public:
@@ -331,9 +292,7 @@ class SAIIterator : public SAIInternalIterator {
   void Next() override;
   rocksdb::Slice key() const override;
   rocksdb::Slice value() const override;
-  // Shadow-check instrumentation, mirroring BitLSMIterator's TEST_ accessors:
-  // lets a test assert the skip actually ran rather than passing vacuously,
-  // and lets an experiment report the baseline's skip rate.
+  // Shadow-check counters for tests and the skip-rate report.
   uint64_t TEST_SkippedKeys() const { return skipped_keys_; }
   uint64_t TEST_CheckedKeys() const { return checked_keys_; }
   bool TEST_CheckEnabled() const { return check_enabled_; }

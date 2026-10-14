@@ -1,35 +1,20 @@
 #!/usr/bin/env python3
 """
-NYC Taxi READ experiment — block-cache budget sweep.
+NYC Taxi read experiment, block-cache budget sweep.
 
-Same read replay as nyc_taxi_seq_read (honk_player, pre-built DBs), but adds a
-memory-budget axis: each run is repeated at every block_cache size listed under
-"block_cache_mb" in the param set. The budget is applied to EVERY method through
-EXP_BLOCK_CACHE_MB (a single process-wide LRU cache shared by all column
-families; see src/bindings/rocksdb_common_option.h). A budget of 0 means "no
-override" — RocksDB defaults, i.e. the standard config. Every run also gets
-EXP_CACHE_STATS=1, so the read CSV carries the block-cache counters.
+Replays the nyc_taxi_seq_read workload at every block_cache size listed under
+"block_cache_mb" in the param set. The budget reaches every method through
+EXP_BLOCK_CACHE_MB, one process-wide LRU cache shared by all column families
+(src/bindings/rocksdb_common_option.h). 0 means RocksDB defaults. Every run
+sets EXP_CACHE_STATS=1 so the read CSV carries the block-cache counters.
 
-This measures how each index (BitLSM SABI, Embedded Postings, embedded BF+ZM, si-*
-native CFs, no-index) degrades as the total resident memory shrinks. It is a
-READ experiment; the DB must already exist (built by nyc_taxi_seq_write).
+Preconditions: the DB must exist (built by nyc_taxi_seq_write), and
+build/CMakeCache.txt must say CMAKE_BUILD_TYPE=Release. A Debug build inflates
+every number with no other symptom.
 
-Interpretation:
-    Time (time_elapsed_ms in the read CSV) is the headline metric — it is
-    the only column that is directly comparable across every method. Embedded Postings'
-    disk_read_mb is inflated relative to its useful payload: on-demand
-    interior-leaf reads are pinned as one coarse span per (attr, SST, query
-    range), and that span interleaves the leaves' values|perm bytes between
-    their postings (records are values|perm|postings back to back), so the
-    coarse read carries dead bytes that were never requested. Byte columns
-    (disk_read_mb, rchar_mb) are therefore not cross-method comparable; only
-    time is. Per-table metadata directories (the small per-table index
-    roots BitLSM/Embedded Postings/embedded each keep resident to locate their on-demand
-    extents) live in the process heap outside EXP_BLOCK_CACHE_MB for ALL
-    three UDI methods alike — this is symmetric across bitlsm/embedded-postings/embedded,
-    not a handicap specific to one of them. ALWAYS verify build/CMakeCache.txt
-    says CMAKE_BUILD_TYPE=Release before measuring — a Debug build left in
-    place silently inflates every number by roughly 3x with no other symptom.
+Only time_elapsed_ms is comparable across methods. The byte columns
+(disk_read_mb, rchar_mb) are not. Embedded Postings' on-demand reads fetch
+coarse spans that include bytes not requested.
 
 Usage:
     python3 experiments/memory_pressure/run.py \
@@ -107,7 +92,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
     workloads     = resolve_workload_paths(config["workload"])
     methods       = config["methods"]
     common_params = config.get("common_params", {})
-    # Budget axis. 0 = no override (RocksDB default / standard config).
+    # Budget axis. 0 = no override.
     budgets       = config.get("block_cache_mb", [0])
     output_dir    = make_result_dir(exp_label)
 
@@ -119,10 +104,8 @@ def run(config_path: str, dry_run: bool, method_filter: list,
             if not methods:
                 sys.exit(f"No methods matched: {method_filter}")
 
-        # A method may pin itself to a subset of the budget axis via its own
-        # "block_cache_mb" allowlist (e.g. resident-mode baselines run only at
-        # 0 = unbounded; sweeping a resident index through tight budgets
-        # measures the eviction/re-parse pathology, not a baseline).
+        # A method's own "block_cache_mb" allowlist restricts it to a subset of
+        # the budget axis.
         def method_budgets(m):
             allow = m.get("block_cache_mb")
             return [b for b in budgets if allow is None or b in allow]
@@ -160,13 +143,11 @@ def run(config_path: str, dry_run: bool, method_filter: list,
 
         for workload in workloads:
             for budget in budgets:
-                # Per-budget output subdir: the read CSV name carries only
-                # workload+method+params, so budgets would otherwise collide.
+                # Per-budget output subdir. The read CSV name carries only
+                # workload+method+params.
                 budget_tag = f"mb{budget}" if budget else "default"
                 budget_out = os.path.join(output_dir, budget_tag)
-                # Block-cache counters (data blocks fetched, RocksDB index
-                # misses) are recorded only under EXP_CACHE_STATS, which is off
-                # by default everywhere else; this experiment always wants them.
+                # Block-cache counters are recorded only under EXP_CACHE_STATS.
                 run_env = dict(os.environ, EXP_CACHE_STATS="1")
                 if budget:
                     run_env["EXP_BLOCK_CACHE_MB"] = str(budget)
@@ -200,7 +181,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
                                 sys.exit(f"DB path does not exist (required for read): {db_path}")
                             os.makedirs(budget_out, exist_ok=True)
 
-                            # Warmup: single read per (db, budget) to populate caches.
+                            # Warmup: one read per (db, budget).
                             warm_key = (db_path, budget)
                             if warmup and warm_key not in warmed_up_dbs:
                                 print(f"  [warmup] warming up {db_path} @ {budget_tag} ...")

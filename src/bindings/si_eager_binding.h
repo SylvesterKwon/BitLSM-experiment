@@ -1,4 +1,6 @@
 #pragma once
+// Eager Updates baseline, not used in the paper. The secondary CF stores (attr, value) -> sorted PK
+// list, read-modify-written on every Put.
 #include "binding.h"
 #include "si_benchmark_common.h"
 #include <memory>
@@ -13,7 +15,7 @@ namespace experiment {
 class SIEagerBinding : public Binding {
   benchmark::SIDBHandles db_;
   BitLSMOptions options_;
-  // Built once in Open(); see no_index_binding.h.
+  // Built once in Open(), see no_index_binding.h.
   std::optional<bit_lsm::ValueLayout> layout_;
   benchmark::SIStrategy strategy_ = benchmark::SIStrategy::kIndexMerge;
   rocksdb::WriteOptions wo_;

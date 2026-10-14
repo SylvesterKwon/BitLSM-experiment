@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
 """Reduce the rho sensitivity runs to tidy CSVs.
 
-Three result directories feed it: the read sweep (BitLSM at every rho x
-predicate count c, one DB per rho loaded once and reused), count_candidates.py
-over the same DBs and queries, and the ingest sweep (No Index plus every rho,
-each run a fresh load). The read and candidate rows join on (c, rho, query_id).
+Inputs:
+  the read sweep, BitLSM at every rho x predicate count c
+  count_candidates.py over the same DBs and queries
+  the ingest sweep, No Index plus every rho
+Read and candidate rows join on (c, rho, query_id).
 
   <output>/rho_sensitivity_queries.csv        one row per (c, rho, query)
   <output>/rho_sensitivity_query_summary.csv  one row per (c, rho)
   <output>/rho_sensitivity_default_gap.csv    one row per c
   <output>/rho_sensitivity_ingest.csv         one row per ingest arm
 
-Statistics follow the paper's conventions: latency is the MEDIAN of the
-per-query rows, with the MEAN alongside; CPU is given both ways too; byte
-volumes are MEANS per query. CPU, disk read and RSS are process-wide counters, so they are named as
-process measurements, not as any one stage of the query. candidate_blocks is
-the number of data blocks holding at least one candidate -- a logical count,
-not the device reads, which the block cache and prefetching change.
+Latency and CPU are given as median and mean. Byte volumes are means per
+query.
+  process_*: process-wide counters
+  candidate_blocks: data blocks holding at least one candidate, a logical count
+Ingest columns:
+  input_ms: DB open to the last Put
+  ingest_ms: DB open to the end of the flush/compaction drain
+  background_cpu_s: CPU time of RocksDB's flush and compaction threads
+  peak_rss_kb: VmHWM after the drain
+  db_size_bytes: `du -sb` after Close
+Each ingest column is also given relative to No Index and to the default
+rho = 0.001.
 
-The ingest columns are: input_ms, from DB open to the last Put; ingest_ms, to
-the end of the flush/compaction drain; background_cpu_s, the CPU time of
-RocksDB's flush and compaction threads up to the drain; peak_rss_kb, the
-process VmHWM read after the drain; db_size_bytes, `du -sb` after Close. Each
-is also given relative to No Index and to rho = 0.001, the default.
-
-Before writing, every query's matched count must agree across rho, candidates
-must cover the matches, and every read cell must have its candidate rows; a
-disagreement stops the script.
+Matched counts must agree across rho, candidates must cover the matches and
+every read cell needs its candidate rows, or the script stops.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/summarize_rho_sensitivity.py \\
@@ -139,7 +139,7 @@ def read_queries(read_dir, candidates):
 
 def check(rows, candidates):
     """The same queries must return the same rows at every rho, and the
-    candidates must be the superset the query path verifies."""
+    candidates must cover the matches."""
     problems = []
     matched = defaultdict(dict)
     cells = defaultdict(int)
@@ -207,7 +207,7 @@ def summarize_queries(rows):
 
 
 def default_gap(summary):
-    """What rho = 0.001 gives up against the best MEASURED rho, per c."""
+    """Latency at rho = 0.001 over the best measured rho, per c."""
     by_c = defaultdict(list)
     for r in summary:
         by_c[r["c"]].append(r)
@@ -259,7 +259,7 @@ def read_ingest(ingest_dir):
             continue
         threads = read_rows(prefix + "_thread_log.csv")
         last = threads[-1]["timestamp_ns"]
-        # Ticks are cumulative per thread, so the post-drain sample holds the
+        # Ticks are cumulative per thread. The post-drain sample holds the
         # run's totals. rocksdb:high is flush, rocksdb:low is compaction.
         bg_ticks = sum(int(t["utime_ticks"]) + int(t["stime_ticks"])
                        for t in threads

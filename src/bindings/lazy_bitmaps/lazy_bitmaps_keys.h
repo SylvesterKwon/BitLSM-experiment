@@ -1,8 +1,7 @@
 #pragma once
 // Key and operand encodings of the Lazy Bitmaps column families. Keys are
-// fixed-width big-endian (the kEquality key carries the raw value after its
-// attr prefix), so every bin of one attribute is one contiguous key span in
-// lazy_bitmaps and rowid_map iterates in rowid order.
+// big-endian, so one attribute's bins are one contiguous key span and
+// rowid_map iterates in rowid order.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -45,7 +44,6 @@ inline void RangeBinKey(uint32_t attr, uint32_t bin, std::string* out) {
 }
 
 // lazy_bitmaps key of a kEquality attribute: attr (u32 BE) | raw value bytes.
-// One bitmap per distinct value, exact.
 inline void EqualityKey(uint32_t attr, std::string_view value,
                         std::string* out) {
   out->resize(4 + value.size());
@@ -67,18 +65,17 @@ inline roaring::Roaring ReadBitmap(std::string_view bytes) {
   return roaring::Roaring::readSafe(bytes.data(), bytes.size());
 }
 
-// Portable serialization, run-optimized first as SABI does before it writes.
+// Portable serialization, run-optimized first.
 inline void WriteBitmap(roaring::Roaring& r, std::string* out) {
   r.runOptimize();
   out->resize(r.getSizeInBytes(true));
   r.write(out->data(), true);
 }
 
-// The merge operand of one put: the portable bytes of {rowid}. A one-element
-// bitmap is a single array container, whose portable layout is fixed
-// (cookie, container count, key/cardinality, offset, then the value), so the
-// bytes come from patching a template serialized once and Put() allocates
-// nothing. The constructor proves the patch against CRoaring itself.
+// Merge operand of one put, the portable bytes of {rowid}. A one-element
+// bitmap has a fixed layout: cookie, container count, key/cardinality, offset,
+// value. Bytes() patches a template serialized once. The constructor verifies
+// the patch.
 class SingleRowidOperand {
  public:
   SingleRowidOperand() {

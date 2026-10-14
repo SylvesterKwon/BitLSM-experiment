@@ -1,6 +1,5 @@
-// Corresponds to the embedded baseline's EmbeddedMemTableIterator
-// (src/bindings/embedded/embedded_memtable_iterator.cpp); ported to namespace
-// experiment::sai. SAI-specific changes are marked below.
+// Memtable iterator for the SAI baseline, same shape as the embedded baseline's
+// EmbeddedMemTableIterator.
 
 #include "sai_iterator.h"
 
@@ -25,27 +24,27 @@ void SAIMemTableIterator::FindNextValidEntry() {
   while (iter_->Valid()) {
     ParsedInternalKey ikey;
 
-    // 1. Skip corrupted key
+    // Skip corrupted key
     s = rocksdb::ParseInternalKey(iter_->key(), &ikey, false);
     if (!s.ok()) {
       iter_->Next();
       continue;
     }
 
-    // 2. MVCC filtering
+    // MVCC filtering
     if (ikey.sequence > options_.read_seqno) {
       iter_->Next();
       continue;
     }
 
-    // 3. Filter tombstone
+    // Filter tombstone
     if (ikey.type == rocksdb::kTypeDeletion ||
         ikey.type == rocksdb::kTypeSingleDeletion) {
       iter_->Next();
       continue;
     }
 
-    // 4. Filter query condition (predicate swapped to SAICodec::Evaluate)
+    // Filter by query predicate
     if (SAICodec::Evaluate(query_,
                                 std::string_view(iter_->value().data(),
                                                  iter_->value().size()),
@@ -57,8 +56,7 @@ void SAIMemTableIterator::FindNextValidEntry() {
     iter_->Next();
   }
 
-  // Exhausted: surface an error the underlying iterator stopped on, so the
-  // merging iterator does not read it as end-of-data.
+  // Propagate an error the underlying iterator stopped on.
   if (!iter_->status().ok()) status_ = iter_->status();
 }
 
@@ -72,8 +70,7 @@ SAIMemTableIterator::SAIMemTableIterator(rocksdb::MemTable* mem,
 }
 
 SAIMemTableIterator::~SAIMemTableIterator() {
-  // Since iter_'s memory space is managed by arena, use destruct instead of
-  // delete
+  // iter_ is allocated in arena_. Destruct, do not delete.
   if (iter_ != nullptr) iter_->~InternalIterator();
 }
 
