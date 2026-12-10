@@ -1,8 +1,9 @@
 // Oracle bin policy for the bitlsm-global binding. Feeds every row of a write
 // workload through GlobalSABIBuilder as one SST and saves the resulting
-// binning: per-attribute bin counts from the attr_num / rho greedy, equi-depth
-// range boundaries, and the categorical value -> bin table. Rows are encoded
-// as BitLSM::Put encodes them. Also writes <output>.txt, a readable summary.
+// binning: per-attribute bin counts (1 / rho, capped by the distinct count),
+// equi-depth range boundaries, and the categorical value -> bin table. Rows
+// are encoded as BitLSM::Put encodes them. Also writes <output>.txt, a
+// readable summary.
 #include <cstdint>
 #include <filesystem>
 #include <fstream>

@@ -1,8 +1,9 @@
 #pragma once
 // Fork of bit_lsm::SABIBuilder (sabi.h, sabi_builder.cpp at BitLSM 168d595)
-// for BitLSM-Global. Verbatim except SetBinningPolicy(). The blob is the core's
-// v8 layout and the unmodified SABIReader opens it. global_bins_xcheck checks
-// byte identity. Re-run it after every submodule bump.
+// for BitLSM-Global. Verbatim except SetBinningPolicy(), whose no-policy path
+// follows the core at fefb6fb. The blob is the core's v8 layout and the
+// unmodified SABIReader opens it. global_bins_xcheck checks byte identity.
+// Re-run it after every submodule bump.
 // With no policy the builder does the core's per-SST binning. With one, bin
 // counts and boundaries come from the BinPolicy. kRange boundaries are clamped
 // to this SST's [min, max]. kEquality entries list only values present here.

@@ -1,8 +1,8 @@
 #pragma once
 // Oracle binning policy for BitLSM-Global. One set of equi-depth bin
 // boundaries computed over the full dataset and shared by every SST. Bin
-// counts come from the SABI builder's greedy (attr_num / rho bitmaps, capped
-// by cardinality) run over the full dataset.
+// counts come from the SABI builder's rule (1 / rho bitmaps per attribute,
+// capped by its distinct count) run over the full dataset.
 #include <cstdint>
 #include <string>
 #include <utility>
