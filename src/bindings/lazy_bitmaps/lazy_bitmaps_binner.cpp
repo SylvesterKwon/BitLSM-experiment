@@ -72,7 +72,7 @@ bool Binner::UniformPolicy(const bit_lsm::BitLSMOptions& opts,
           static_cast<uint32_t>(cardinalities[i]) > per_attr) {
         *error = "attr " + std::to_string(i) + ": cardinality " +
                  std::to_string(cardinalities[i]) +
-                 " exceeds 1/rho; the SABI greedy would group its values";
+                 " exceeds 1/rho; the SABI builder would group its values";
         return false;
       }
       p.bitmap_nums.push_back(static_cast<uint32_t>(cardinalities[i]));
