@@ -435,6 +435,7 @@ def draw_read_breakdown(idx_by_k, dat_by_k, out_name, output_dir, role="solo"):
                    hatch=METHOD_HATCHES.get(method),
                    edgecolor="black", linewidth=BAR_EDGE_W)
             ax.bar(xs, data_mb, bar_w, bottom=index_mb, color=tint(color),
+                   hatch=METHOD_HATCHES.get(method),
                    edgecolor="black", linewidth=BAR_EDGE_W)
         set_budget_axis(ax, budgets)
         ax.tick_params(axis="x", length=0)

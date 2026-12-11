@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Plot the rho sensitivity experiment, one two-column figure.
+"""Plot the rho sensitivity experiment, one PDF per row of panels.
 
-Reads the CSVs summarize_rho_sensitivity.py writes and draws rho_sensitivity.pdf.
-Three panels share a log rho x-axis, coarse on the left and fine on the right,
-with a dotted line at the default rho = 0.001. Panels:
-  median query latency per predicate count c
-  median candidate-to-match ratio per c, 1 when every candidate matches
-  ingest time and DB size relative to No Index
+Reads the CSVs summarize_rho_sensitivity.py writes. The two rows are separate
+single-column images of one geometry, to be stacked as subfigures. Every panel
+has a log rho x-axis, coarse on the left and fine on the right, with a dotted
+line at the default rho = 0.001. Only the ingest row carries the rho axis label.
+  rho_sensitivity_query.pdf   median query latency per predicate count c, and
+                              median candidate-to-match ratio per c, 1 when
+                              every candidate matches
+  rho_sensitivity_ingest.pdf  ingest time and DB size relative to No Index
+Each ingest panel has its own y range, which always includes 1, the No Index
+level.
 
 Usage:
     python3 experiments/nyc_taxi_seq_read/summarize_rho_sensitivity.py \\
@@ -35,22 +39,32 @@ plt.rcParams.update({
 COLUMN_W = 3.333          # single text column, inches
 BOX_ASPECT = 0.702        # panel aspect
 
+# Geometry of one row image in inches. The panel size follows from the column
+# width.
+MARGIN_L, MARGIN_R = 0.56, 0.03
+MARGIN_B, MARGIN_B_XLABEL = 0.15, 0.27
+MARGIN_T, MARGIN_T_LEGEND = 0.05, 0.17
+GAP_W = 0.60
+YLABEL_X = 0.31           # axes edge to the y label, the same in every panel
+
 QUERY_SUMMARY_CSV = "rho_sensitivity_query_summary.csv"
 INGEST_CSV = "rho_sensitivity_ingest.csv"
 
 # BitLSM red family, one shade per c.
 C_COLORS = {1: "#F09080", 2: "#E05545", 3: "#B02525", 4: "#6B0F0F"}
 C_MARKERS = {1: "o", 2: "s", 3: "D", 4: "^"}
+INGEST_COLOR = "#E04040"  # the BitLSM method colour of the other figures
 
 DEFAULT_RHO = 0.001
 
-# Brown, a hue no method uses.
-INGEST_STYLES = {
-    "ingest_ms_vs_no_index":
-        ("Ingest time", dict(color="#7A4A2A", marker="o")),
-    "db_size_vs_no_index":
-        ("DB size", dict(color="#C49A6C", marker="^")),
-}
+QUERY_PANELS = [
+    ("{stat}_latency_ms", "{Stat} query\nlatency (ms)"),
+    ("median_candidate_ratio", "Median candidate-\nto-match"),
+]
+INGEST_PANELS = [
+    ("ingest_ms_vs_no_index", "Ingestion time\nw.r.t. No Index"),
+    ("db_size_vs_no_index", "DB size\nw.r.t. No Index"),
+]
 
 
 def read_csv_rows(path):
@@ -111,83 +125,93 @@ def style_rho_axis(ax, rhos, label_all=False, decades=False, xlabel=True):
 def log_y(ax):
     """Log y labelled at the decades as powers of ten."""
     ax.set_yscale("log")
-    ax.yaxis.set_major_locator(mticker.LogLocator(base=10.0))
+    ax.yaxis.set_major_locator(mticker.LogLocator(base=10.0, numticks=12))
     ax.yaxis.set_major_formatter(mticker.LogFormatterMathtext())
     ax.yaxis.set_minor_formatter(mticker.NullFormatter())
 
 
 def save(fig, out_dir, name):
     out = os.path.join(out_dir, name)
-    fig.savefig(out, dpi=150, bbox_inches="tight")
+    fig.savefig(out, dpi=150)
     plt.close(fig)
     print(f"  wrote {out}")
 
 
-def c_legend(fig_or_ax, handles, labels, **kw):
-    fig_or_ax.legend(handles, labels, ncol=len(labels), frameon=False,
-                     handlelength=1.6, **kw)
+def row_figure(rhos, ylabels, legend=False, xlabel=True):
+    """One image: two panels side by side in the shared geometry, with room
+    above them for a legend row when legend is set, and below them for the
+    rho axis label when xlabel is set."""
+    margin_t = MARGIN_T_LEGEND if legend else MARGIN_T
+    margin_b = MARGIN_B_XLABEL if xlabel else MARGIN_B
+    panel_w = (COLUMN_W - MARGIN_L - MARGIN_R - GAP_W) / 2
+    panel_h = panel_w * BOX_ASPECT
+    fig_h = margin_b + panel_h + margin_t
+    fig, axes = plt.subplots(1, 2, figsize=(COLUMN_W, fig_h))
+    fig.subplots_adjust(left=MARGIN_L / COLUMN_W,
+                        right=1 - MARGIN_R / COLUMN_W,
+                        bottom=margin_b / fig_h, top=1 - margin_t / fig_h,
+                        wspace=GAP_W / panel_w)
+    for ax, ylabel in zip(axes, ylabels):
+        ax.axvline(DEFAULT_RHO, color="#5A5A5A", linewidth=0.5,
+                   linestyle=":", zorder=1)
+        style_rho_axis(ax, rhos, decades=True, xlabel=False)
+        ax.set_ylabel(ylabel)
+        ax.yaxis.set_label_coords(-YLABEL_X / panel_w, 0.5)
+    if xlabel:
+        # Centred on the panels, not on the image: the left margin is the
+        # wider.
+        fig.supxlabel(r"$\rho$  (coarse $\rightarrow$ fine)", fontsize=6,
+                      x=panels_center(axes), y=0.015)
+    return fig, axes
 
 
-def plot_row(cells, arms, out_dir, stat):
+def panels_center(axes):
+    """Figure x of the middle of the span the panels cover."""
+    return (axes[0].get_position().x0 + axes[-1].get_position().x1) / 2
+
+
+def plot_query_row(cells, out_dir, stat):
     rhos = sorted({rho for _, rho in cells})
     counts = sorted({c for c, _ in cells})
     if not rhos:
-        print("  no read cells found, skipping the figure")
+        print("  no read cells found, skipping the query row")
         return
-
-    fig, axes = plt.subplots(1, 3, figsize=(7, 1.85))
-    fig.subplots_adjust(left=0.07, right=0.995, bottom=0.16, top=0.86,
-                        wspace=0.42)
-    for ax in axes:
-        ax.set_box_aspect(BOX_ASPECT)
-        ax.axvline(DEFAULT_RHO, color="#5A5A5A", linewidth=0.5,
-                   linestyle=":", zorder=1)
-
-    query_panels = [
-        (axes[0], f"{stat}_latency_ms",
-         f"{stat.capitalize()} query latency (ms)"),
-        (axes[1], "median_candidate_ratio", "Median candidate-to-match"),
-    ]
-    for ax, col, ylabel in query_panels:
+    fig, axes = row_figure(
+        rhos, [ylabel.format(Stat=stat.capitalize())
+               for _, ylabel in QUERY_PANELS], legend=True, xlabel=False)
+    for ax, (col, _) in zip(axes, QUERY_PANELS):
+        col = col.format(stat=stat)
         for c in counts:
             xs = [r for r in rhos if (c, r) in cells]
             ax.plot(xs, [cells[(c, r)][col] for r in xs],
-                    marker=C_MARKERS.get(c, "o"), markersize=2.5,
+                    marker=C_MARKERS.get(c, "o"), markersize=1.6,
                     linewidth=1.0, color=C_COLORS.get(c, "#5A5A5A"),
                     label=f"c = {c}", zorder=3)
-        ax.set_ylabel(ylabel)
         log_y(ax)
     axes[1].set_ylim(bottom=0.6)
-    ax = axes[2]
-    if arms:
-        irhos = sorted(arms)
-        vals = []
-        for col, (label, style) in INGEST_STYLES.items():
-            ys = [arms[r][col] for r in irhos]
-            vals += ys
-            ax.plot(irhos, ys, markersize=2.5, linewidth=1.0, label=label,
-                    zorder=3, **style)
-        lo, hi = min(vals + [1.0]), max(vals)
-        ax.set_ylim(lo - 0.15 * (hi - lo), hi + 0.15 * (hi - lo))
-    else:
-        print("  no ingest summary found, leaving the third panel empty")
-    ax.set_ylabel("Ingest cost relative\nto No Index")
-
-    for ax in axes:
-        style_rho_axis(ax, rhos, xlabel=False)
-    fig.supxlabel(r"$\rho$  (coarse $\rightarrow$ fine)", fontsize=6,
-                  y=0.035)
-    # Legends on one row above the panels. c over the two query panels, the
-    # ingest costs over the third.
-    b0, b1, b2 = (ax.get_position() for ax in axes)
+    # The c legend on one row above the panels.
     handles, labels = axes[0].get_legend_handles_labels()
-    c_legend(fig, handles, labels, loc="lower center",
-             bbox_to_anchor=((b0.x0 + b1.x1) / 2, b0.y1 + 0.005))
-    if arms:
-        handles, labels = axes[2].get_legend_handles_labels()
-        c_legend(fig, handles, labels, loc="lower center",
-                 bbox_to_anchor=((b2.x0 + b2.x1) / 2, b2.y1 + 0.005))
-    save(fig, out_dir, "rho_sensitivity.pdf")
+    fig.legend(handles, labels, ncol=len(labels), frameon=False,
+               handlelength=1.6, loc="lower center",
+               bbox_to_anchor=(panels_center(axes),
+                               axes[0].get_position().y1))
+    save(fig, out_dir, "rho_sensitivity_query.pdf")
+
+
+def plot_ingest_row(arms, out_dir):
+    if not arms:
+        print("  no ingest summary found, skipping the ingest row")
+        return
+    rhos = sorted(arms)
+    fig, axes = row_figure(rhos, [ylabel for _, ylabel in INGEST_PANELS])
+    for ax, (col, _) in zip(axes, INGEST_PANELS):
+        ys = [arms[r][col] for r in rhos]
+        ax.plot(rhos, ys, marker="o", markersize=1.6, linewidth=1.0,
+                color=INGEST_COLOR, zorder=3)
+        # From 1, the No Index level, whatever the panel's own range.
+        lo, hi = min(ys + [1.0]), max(ys)
+        ax.set_ylim(lo - 0.15 * (hi - lo), hi + 0.15 * (hi - lo))
+    save(fig, out_dir, "rho_sensitivity_ingest.pdf")
 
 
 def main():
@@ -197,7 +221,7 @@ def main():
                         help="Directory holding summarize_rho_sensitivity.py "
                              "output (by default the read result directory)")
     parser.add_argument("-o", "--output-dir", default=None,
-                        help="Where to write the PDF (default: summary_dir)")
+                        help="Where to write the PDFs (default: summary_dir)")
     parser.add_argument("--stat", choices=["median", "mean"], default="median",
                         help="Per-cell statistic for the latency curves")
     args = parser.parse_args()
@@ -211,7 +235,8 @@ def main():
           f"(c = {sorted({c for c, _ in cells})}, "
           f"{len({r for _, r in cells})} rho values); "
           f"ingest arms: {len(arms)}")
-    plot_row(cells, arms, out_dir, args.stat)
+    plot_query_row(cells, out_dir, args.stat)
+    plot_ingest_row(arms, out_dir)
 
 
 if __name__ == "__main__":
