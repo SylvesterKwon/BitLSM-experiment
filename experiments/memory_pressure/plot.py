@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Plot median query latency vs block-cache budget for memory_pressure.
+"""Plot query latency and read volume vs block-cache budget for memory_pressure.
 
-One subplot per k (number of query attributes), one line per method. x is the
-block-cache budget in MB (log scale). Reads the per-budget subdirs (mb8192/,
-..., default/) the runner writes.
+One subplot per k (number of query attributes). x has one evenly spaced slot
+per block-cache budget in MB, largest on the left. The latency row draws one
+line per method. The read row draws one bar per method, index read stacked
+under data read. Both give each panel its own linear y axis. Reads the
+per-budget subdirs (mb8192/, ..., default/) the runner writes.
 
 Usage:
     python3 experiments/memory_pressure/plot.py <result_dir>
@@ -17,6 +19,10 @@ import re
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import to_rgb
+from matplotlib.legend_handler import HandlerTuple
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 # Height/width of one panel's plot box.
 PANEL_BOX_ASPECT = 0.702
@@ -28,6 +34,7 @@ plt.rcParams.update({
     "xtick.minor.size": 1, "ytick.minor.size": 1,
     "xtick.major.width": 0.3, "ytick.major.width": 0.3,
     "xtick.minor.width": 0.3, "ytick.minor.width": 0.3,
+    "hatch.linewidth": 0.3,
 })
 
 # Fixed legend order and labels. honk_player appends "_ondemand" to the CSV
@@ -91,6 +98,18 @@ METHOD_LINESTYLE = {
     "embedded-postings_il0": "--",
     "embedded-postings_il0_ondemand": "--",
 }
+# Bars hatch the variants that lines dash.
+METHOD_HATCHES = {m: "xxxxxx" for m in METHOD_LINESTYLE}
+
+BAR_EDGE_W = 0.3
+# Fraction of a budget slot the bars of one group occupy.
+BAR_GROUP_W = 0.84
+# Margin outside the first and last budget slot, in slots.
+X_MARGIN = 0.5
+# Fill of the Index key. The Data key is its tint.
+COMPONENT_KEY_COLOR = "#555555"
+# Fraction of the tallest value left free above it on a linear y axis.
+Y_HEADROOM = 0.08
 
 BUDGET_DIR = re.compile(r"^mb(\d+)$")
 FILE_PATTERN = re.compile(
@@ -98,13 +117,84 @@ FILE_PATTERN = re.compile(
 )
 
 
-def budget_tick_labels(budgets):
-    """Label every other budget, blanking the rest.
+def tint(color, strength=0.38):
+    """`color` mixed toward white. strength 1 returns it unchanged."""
+    return tuple(1 - strength * (1 - v) for v in to_rgb(color))
 
-    Counted from the largest budget so the axis starts on a labelled tick.
+
+def panel_budgets(by_method):
+    """Positive budgets any method has in one panel, largest first."""
+    return sorted({b for series in by_method.values() for b in series if b > 0},
+                  reverse=True)
+
+
+def budget_tick_labels(budgets):
+    """Label every other budget of a largest-first list, blanking the rest."""
+    return [str(b) if i % 2 == 0 else "" for i, b in enumerate(budgets)]
+
+
+def set_budget_axis(ax, budgets):
+    """One evenly spaced slot per budget, in list order."""
+    ax.set_xticks(range(len(budgets)))
+    ax.set_xticklabels(budget_tick_labels(budgets))
+    ax.set_xlim(-X_MARGIN, len(budgets) - 1 + X_MARGIN)
+
+
+def set_zero_based_y(ax):
+    """Linear y axis from zero to just above the panel's tallest value."""
+    top = ax.dataLim.y1
+    if np.isfinite(top) and top > 0:
+        ax.set_ylim(0, top * (1 + Y_HEADROOM))
+
+
+def plotted_methods(series_by_k):
+    """Methods with a positive budget in any panel, in legend order."""
+    present = []
+    for by_method in series_by_k.values():
+        for method, series in by_method.items():
+            if method not in present and any(b > 0 for b in series):
+                present.append(method)
+    ordered = [m for m in METHOD_ORDER if m in present]
+    return ordered + [m for m in present if m not in METHOD_ORDER]
+
+
+def add_legend(fig, methods, lines=True, bars=False):
+    """Legend strip above the panels, one entry per method.
+
+    An entry shows a line sample, a bar swatch, or both side by side.
     """
-    last = len(budgets) - 1
-    return [str(b) if (last - i) % 2 == 0 else "" for i, b in enumerate(budgets)]
+    handles, labels = [], []
+    for m in methods:
+        color = METHOD_COLORS.get(m, "#333333")
+        parts = []
+        if lines:
+            parts.append(Line2D([0], [0], color=color, marker="o", markersize=3,
+                                linewidth=1.0,
+                                linestyle=METHOD_LINESTYLE.get(m, "-")))
+        if bars:
+            parts.append(Patch(facecolor=color, hatch=METHOD_HATCHES.get(m),
+                               edgecolor="black", linewidth=BAR_EDGE_W))
+        handles.append(tuple(parts))
+        labels.append(METHOD_LABELS.get(m, m))
+    # A paired handle needs room for both samples.
+    handlelength = 5.0 if lines and bars else 2.0
+    fig.legend(handles, labels, loc="upper center",
+               ncol=min(len(labels), 5), frameon=False, fontsize=6,
+               handlelength=handlelength,
+               handler_map={tuple: HandlerTuple(ndivide=None, pad=0.5)})
+
+
+def add_component_key(ax):
+    """Index/Data key in the panel's upper-left corner, ordered as in a bar."""
+    handles = [
+        Patch(facecolor=tint(COMPONENT_KEY_COLOR), edgecolor="black",
+              linewidth=BAR_EDGE_W, label="Data read"),
+        Patch(facecolor=COMPONENT_KEY_COLOR, edgecolor="black",
+              linewidth=BAR_EDGE_W, label="Index read"),
+    ]
+    ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=6,
+              handlelength=0.9, handleheight=1.0, labelspacing=0.3,
+              borderaxespad=0.25, handletextpad=0.5)
 
 
 def median_latency_ms(path):
@@ -206,10 +296,11 @@ def load_result_dir(result_dir):
     return data, rss, idx, dat, cpu
 
 
-# The figures stack as (a) latency, (b) index reads, (c) data reads. Column
-# titles and legend go on the top panel, the x label on the bottom one. Panel
-# geometry is fixed so the columns stay aligned once stacked.
-LEFT, RIGHT, WSPACE = 0.061, 0.995, 0.11
+# The figures stack as (a) latency, (b) read breakdown. (a) carries the column
+# titles and the legend for both, (b) the x label. Panel geometry is fixed so
+# the columns stay aligned once stacked. WSPACE leaves room for per-panel
+# y tick labels.
+LEFT, RIGHT, WSPACE = 0.061, 0.995, 0.24
 # Each row is the panel box plus the margins it carries. The axes area must
 # equal the box or the fixed aspect resizes it. The rotated y label is longer
 # than the box and needs YLABEL_OVERHANG above and below.
@@ -228,6 +319,9 @@ ROLE_FURNITURE = {
     "bottom": (YLABEL_OVERHANG, TICKS_H + XLABEL_H),
     "solo": (LEGEND_H + TITLES_H, TICKS_H + XLABEL_H),
 }
+ROLES_WITH_TITLES = ("top", "solo")
+ROLES_WITH_LEGEND = ("top", "solo")
+ROLES_WITH_XLABEL = ("bottom", "solo")
 
 
 def row_layout(role, ncols):
@@ -243,11 +337,14 @@ def row_layout(role, ncols):
 
 
 def draw_panels(series_by_k, ylabel, out_name, output_dir, role="solo",
-                reference_line=False):
-    """One row of per-c panels sharing a y axis.
+                reference_line=False, linear=False, legend_bars=False):
+    """One row of per-c panels, one line per method.
 
+    The panels share a log y axis. `linear` gives each panel its own linear
+    y axis from zero instead.
     `role` picks the margins for stacking: "top" keeps column titles and
     legend, "bottom" the x label, "middle" neither, "solo" all.
+    `legend_bars` adds the bar swatches of a read breakdown stacked below.
     """
     all_ks = sorted(series_by_k)
     if not all_ks:
@@ -256,57 +353,104 @@ def draw_panels(series_by_k, ylabel, out_name, output_dir, role="solo",
     ncols = len(all_ks)
     fig_h, bottom, top = row_layout(role, ncols)
     fig, axes = plt.subplots(1, ncols, figsize=(FIG_W, fig_h),
-                             squeeze=False, sharey=True)
+                             squeeze=False, sharey=not linear)
 
-    present = []
-    for k in all_ks:
-        for method in series_by_k[k]:
-            if method not in present:
-                present.append(method)
-    ordered = [m for m in METHOD_ORDER if m in present]
-    ordered += [m for m in present if m not in METHOD_ORDER]
+    ordered = plotted_methods(series_by_k)
 
     for ci, k in enumerate(all_ks):
         ax = axes[0][ci]
-        budgets = []
+        budgets = panel_budgets(series_by_k[k])
+        slot = {b: i for i, b in enumerate(budgets)}
         for method in ordered:
-            series = series_by_k[k].get(method)
-            if not series:
+            series = series_by_k[k].get(method, {})
+            have = [b for b in budgets if b in series]
+            if not have:
                 continue
-            budgets = sorted(b for b in series if b > 0)
-            if not budgets:
-                continue
-            ax.plot(budgets, [series[b] for b in budgets],
+            ax.plot([slot[b] for b in have], [series[b] for b in have],
                     marker="o", markersize=3, linewidth=1.0,
                     color=METHOD_COLORS.get(method, "#333333"),
-                    linestyle=METHOD_LINESTYLE.get(method, "-"),
-                    label=METHOD_LABELS.get(method, method))
+                    linestyle=METHOD_LINESTYLE.get(method, "-"))
         if reference_line and budgets:
             # y = budget reference line.
-            ax.plot(budgets, [b / 1024.0 for b in budgets],
+            ax.plot(range(len(budgets)), [b / 1024.0 for b in budgets],
                     color="#999999", linewidth=0.6, linestyle=":")
-        ax.set_xscale("log", base=2)
-        ax.set_yscale("log")
-        # MB tick labels, every other one blanked.
-        ax.set_xticks(budgets)
-        ax.set_xticklabels(budget_tick_labels(budgets))
-        ax.tick_params(axis="x", which="minor", length=0)
-        # Largest budget on the left.
-        ax.invert_xaxis()
+        if linear:
+            set_zero_based_y(ax)
+        else:
+            ax.set_yscale("log")
+        set_budget_axis(ax, budgets)
         if ci == 0:
             ax.set_ylabel(ylabel)
         ax.set_box_aspect(PANEL_BOX_ASPECT)
-        if role in ("top", "solo"):
+        if role in ROLES_WITH_TITLES:
             ax.set_title(f"c = {k}")
         ax.grid(False)
 
-    if role in ("bottom", "solo"):
+    if role in ROLES_WITH_XLABEL:
         # Just under the tick labels. The default y leaves a gap under stacked rows.
         fig.supxlabel("block cache budget (MB)", fontsize=6, y=0.015)
-    if role in ("top", "solo"):
-        handles, labels = axes[0][0].get_legend_handles_labels()
-        fig.legend(handles, labels, loc="upper center",
-                   ncol=min(len(labels), 5), frameon=False, fontsize=6)
+    if role in ROLES_WITH_LEGEND:
+        add_legend(fig, ordered, bars=legend_bars)
+    fig.subplots_adjust(left=LEFT, right=RIGHT, bottom=bottom, top=top,
+                        wspace=WSPACE)
+
+    out_path = os.path.join(output_dir, out_name)
+    fig.savefig(out_path, dpi=150)
+    print(f"Saved: {out_path}")
+    plt.close(fig)
+
+
+def draw_read_breakdown(idx_by_k, dat_by_k, out_name, output_dir, role="solo"):
+    """One row of per-c panels, one stacked bar per method and budget.
+
+    Index read sits on the baseline in the method colour, data read on top in
+    its tint. Each panel has its own linear y axis. `role` as in draw_panels.
+    """
+    all_ks = sorted(idx_by_k)
+    if not all_ks:
+        return
+
+    ncols = len(all_ks)
+    fig_h, bottom, top = row_layout(role, ncols)
+    fig, axes = plt.subplots(1, ncols, figsize=(FIG_W, fig_h), squeeze=False)
+
+    ordered = plotted_methods(idx_by_k)
+    bar_w = BAR_GROUP_W / len(ordered) if ordered else BAR_GROUP_W
+
+    for ci, k in enumerate(all_ks):
+        ax = axes[0][ci]
+        budgets = panel_budgets(idx_by_k[k])
+        for mi, method in enumerate(ordered):
+            idx = idx_by_k[k].get(method, {})
+            dat = dat_by_k.get(k, {}).get(method, {})
+            xs, index_mb, data_mb = [], [], []
+            for slot, b in enumerate(budgets):
+                if idx.get(b) is None or dat.get(b) is None:
+                    continue
+                xs.append(slot - BAR_GROUP_W / 2 + bar_w * (mi + 0.5))
+                index_mb.append(idx[b])
+                data_mb.append(dat[b])
+            color = METHOD_COLORS.get(method, "#333333")
+            ax.bar(xs, index_mb, bar_w, color=color,
+                   hatch=METHOD_HATCHES.get(method),
+                   edgecolor="black", linewidth=BAR_EDGE_W)
+            ax.bar(xs, data_mb, bar_w, bottom=index_mb, color=tint(color),
+                   edgecolor="black", linewidth=BAR_EDGE_W)
+        set_budget_axis(ax, budgets)
+        ax.tick_params(axis="x", length=0)
+        set_zero_based_y(ax)
+        if ci == 0:
+            ax.set_ylabel("Mean read (MB/query)")
+        ax.set_box_aspect(PANEL_BOX_ASPECT)
+        if role in ROLES_WITH_TITLES:
+            ax.set_title(f"c = {k}")
+        ax.grid(False)
+
+    add_component_key(axes[0][0])
+    if role in ROLES_WITH_XLABEL:
+        fig.supxlabel("block cache budget (MB)", fontsize=6, y=0.015)
+    if role in ROLES_WITH_LEGEND:
+        add_legend(fig, ordered, lines=False, bars=True)
     fig.subplots_adjust(left=LEFT, right=RIGHT, bottom=bottom, top=top,
                         wspace=WSPACE)
 
@@ -318,7 +462,7 @@ def draw_panels(series_by_k, ylabel, out_name, output_dir, role="solo",
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Plot latency vs block-cache budget"
+        description="Plot latency and read volume vs block-cache budget"
     )
     parser.add_argument("result_dir", help="Path to result directory")
     parser.add_argument("-o", "--output-dir", default=None,
@@ -329,15 +473,14 @@ def main():
     os.makedirs(output_dir, exist_ok=True)
 
     data, rss, idx, dat, cpu = load_result_dir(args.result_dir)
+    # Latency and the read breakdown stack. The rest stand alone.
     draw_panels(data, "Median query latency (ms)",
-                "memory_pressure.pdf", output_dir, role="top")
-    # Latency and index reads stack. The rest stand alone.
-    draw_panels(idx, "Mean index read (MB/query)",
-                "memory_pressure_index_reads.pdf", output_dir, role="bottom")
+                "memory_pressure.pdf", output_dir, role="top", linear=True,
+                legend_bars=True)
+    draw_read_breakdown(idx, dat, "memory_pressure_reads.pdf", output_dir,
+                        role="bottom")
     draw_panels(cpu, "Mean CPU time (ms/query)",
                 "memory_pressure_cpu.pdf", output_dir, role="solo")
-    draw_panels(dat, "Mean data read (MB/query)",
-                "memory_pressure_data_reads.pdf", output_dir, role="solo")
     draw_panels(rss, "Peak RSS (GB)",
                 "memory_pressure_rss.pdf", output_dir, role="solo",
                 reference_line=True)
