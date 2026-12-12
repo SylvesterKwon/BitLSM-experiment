@@ -70,14 +70,18 @@ PostingsCursor::PostingsCursor(const char* list_base) : base_(list_base) {
   }
 }
 
+PostingsCursor::~PostingsCursor() {
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->index_units += decoded_total_;
+}
+
 void PostingsCursor::LoadBlock(uint32_t block_idx) {
   cur_block_ = block_idx;
   const uint32_t rel_off = GetU32(skip_ + block_idx * 8);
   const char* p = base_ + rel_off;
   const uint32_t lo = block_idx * kPostingsBlockSize;
   const uint32_t cnt = std::min(n_, lo + kPostingsBlockSize) - lo;
-  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
-    perf->index_units += cnt;
+  decoded_total_ += cnt;
   decoded_.resize(cnt);
   decoded_[0] = GetU32(p);
   p += 4;
