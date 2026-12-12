@@ -33,7 +33,7 @@ plt.rcParams.update({
 })
 
 # Plot-box height/width. The figure height is derived from it below.
-PANEL_BOX_ASPECT = 0.5
+PANEL_BOX_ASPECT = 0.333
 FIG_W = 3.333               # single text column, inches
 LEFT, RIGHT = 0.135, 0.965  # room for the y label and the last x tick label
 LEGEND_H = 0.20             # legend strip above the box
@@ -105,7 +105,7 @@ def plot(levels, stat, out_path):
     ax.set_yscale("log")
     ax.set_xlim(SEL_MIN, SEL_MAX)
     ax.xaxis.set_major_formatter(mticker.LogFormatterMathtext())
-    ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.yaxis.set_major_formatter(mticker.LogFormatterMathtext())
     ax.xaxis.set_minor_formatter(mticker.NullFormatter())
     ax.yaxis.set_minor_formatter(mticker.NullFormatter())
     ax.set_xlabel(r"Query selectivity $\sigma$")
