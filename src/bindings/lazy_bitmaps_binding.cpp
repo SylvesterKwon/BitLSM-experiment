@@ -17,6 +17,7 @@
 #include "lazy_bitmaps/lazy_bitmaps_merge.h"
 #include "lsm_stats.h"
 #include "rocksdb_common_option.h"
+#include "scan_profile.h"
 #include "schema_loader.h"
 #include "si_benchmark_common.h"
 
@@ -211,6 +212,9 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
     return {r.time_elapsed_us, r.records_matched};
   }
   const auto start = std::chrono::high_resolution_clock::now();
+  BeginScanProfile();
+  // The three steps below run back to back, one phase each.
+  bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext();
   const PerfSnapshot p0 = PerfSnapshot::Now();
   lazy_bitmaps::tl_operands_folded = 0;
 
@@ -221,7 +225,9 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
   ro.snapshot = snap;
 
   // 1. AND over predicates of the OR over each predicate's bins. Get and the
-  // iterator return the folded bitmap. The fold is not cached.
+  // iterator return the folded bitmap. The fold is not cached. The fold runs
+  // in the merge operator and is charged to kPhaseFragmentMerge there.
+  if (perf->enabled) perf->SwitchPhase(bit_lsm::kPerfIndexEval);
   roaring::Roaring q;
   bool first = true;
   std::string key, upper;
@@ -267,6 +273,7 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
   }
   const uint64_t n_q = q.cardinality();
   const PerfSnapshot p1 = PerfSnapshot::Now();
+  if (perf->enabled) perf->SwitchPhase(kPhaseLocate);
 
   // 2. rowid -> PK, then dedup on PK. The rowids of an updated PK collapse
   // here.
@@ -296,6 +303,7 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
   pks.erase(std::unique(pks.begin(), pks.end()), pks.end());
   const uint64_t n_pk = pks.size();
   const PerfSnapshot p2 = PerfSnapshot::Now();
+  if (perf->enabled) perf->SwitchPhase(bit_lsm::kPerfFetchValidate);
 
   // 3. Check the latest record of every PK against the CNF. Bin false
   // positives and stale rowids drop out here. Deleted PKs are NotFound.
@@ -316,7 +324,13 @@ ScanResult LazyBitmapsBinding::Scan(BitLSMQuery& query) {
           ++matched;
     }
   }
+  if (perf->enabled) {
+    perf->SwitchPhase(bit_lsm::kPerfOther);
+    perf->candidates = n_q;
+    perf->index_units = lazy_bitmaps::tl_operands_folded;
+  }
   db_->ReleaseSnapshot(snap);
+  EndScanProfile();
 
   const auto elapsed =
       std::chrono::duration_cast<std::chrono::microseconds>(

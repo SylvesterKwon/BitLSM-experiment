@@ -2,6 +2,7 @@
 #include "benchmark_experiment.h"
 #include "blob_source.h"
 #include "rocksdb_common_option.h"
+#include "scan_profile.h"
 #include "lsm_stats.h"
 #include <chrono>
 #include <cxxopts.hpp>
@@ -72,9 +73,11 @@ void EmbeddedBinding::Put(const std::string& pk, const std::vector<Attr>& attrs,
 ScanResult EmbeddedBinding::Scan(BitLSMQuery& query) {
   uint64_t matched = 0;
   auto start = std::chrono::high_resolution_clock::now();
+  BeginScanProfile();
   auto iter = db_->NewIterator(query);
   for (iter->SeekToFirst(); iter->Valid(); iter->Next())
     matched++;
+  EndScanProfile();
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();

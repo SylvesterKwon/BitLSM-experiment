@@ -1,4 +1,5 @@
 #include "sai_ondemand.h"
+#include "scan_profile.h"
 
 #include <algorithm>
 #include <cassert>
@@ -123,6 +124,8 @@ void PostingsCursorOnDemand::LoadBlock(uint32_t block_idx) {
     valid_ = false;
     return;
   }
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->index_units += cnt;
   decoded_.resize(cnt);
   decoded_[0] = GetU32(p);
   p += 4;

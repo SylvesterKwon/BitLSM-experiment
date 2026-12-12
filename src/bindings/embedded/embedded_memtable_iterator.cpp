@@ -9,6 +9,7 @@
 
 #include "db/version_set.h"
 #include "embedded_value_codec.h"
+#include "scan_profile.h"
 #include "rocksdb/options.h"
 
 using namespace std;
@@ -19,8 +20,10 @@ namespace experiment::embedded {
 void EmbeddedMemTableIterator::FindNextValidEntry() {
   valid_ = false;
   Status s;
+  uint64_t visited = 0;
 
   while (iter_->Valid()) {
+    ++visited;
     ParsedInternalKey ikey;
 
     s = rocksdb::ParseInternalKey(iter_->key(), &ikey, false);
@@ -46,11 +49,14 @@ void EmbeddedMemTableIterator::FindNextValidEntry() {
                                                  iter_->value().size()),
                                 layout_)) {
       valid_ = true;
-      return;
+      break;
     }
 
     iter_->Next();
   }
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->memtable_entries += visited;
+  if (valid_) return;
 
   // Exhausted or failed. Propagate the underlying iterator's error, if any.
   if (!iter_->status().ok()) status_ = iter_->status();
@@ -71,12 +77,14 @@ EmbeddedMemTableIterator::~EmbeddedMemTableIterator() {
 }
 
 void EmbeddedMemTableIterator::SeekToFirst() {
+  bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfMemtableScan);
   iter_->SeekToFirst();
   FindNextValidEntry();
 }
 
 void EmbeddedMemTableIterator::Next() {
   assert(Valid());
+  bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfMemtableScan);
   iter_->Next();
   FindNextValidEntry();
 }
