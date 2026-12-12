@@ -14,6 +14,7 @@
 #include <iostream>
 
 #include "sai_iterator.h"
+#include "scan_profile.h"
 #include "sai_value_codec.h"
 #include "table/block_based/block_based_table_reader.h"
 #include "table/block_based/block_based_table_reader_impl.h"
@@ -40,6 +41,7 @@ SAITableIterator::SAITableIterator(BlockBasedTable* bbt,
       file_number_(file_number),
       source_has_range_del_(source_has_range_del),
       prefetch_queue_(bbt, options_.scan_prefetch_depth) {
+  bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfIndexEval);
   // Pins the SAI entry for this iterator's lifetime.
   Status s = bbt_->GetUserDefinedIndexReader(ReadOptions(), &udi_entry_);
   if (!s.ok()) {
@@ -54,6 +56,8 @@ SAITableIterator::SAITableIterator(BlockBasedTable* bbt,
   if (!plan_.full_scan) {
     BuildCursor();
     MaterializeCandidates();
+    if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+      perf->candidates += cand_block_.size();
 
     // Distinct candidate blocks in file order. The queue requires both.
     for (size_t i = 0; i < cand_block_.size(); ++i) {
@@ -65,6 +69,13 @@ SAITableIterator::SAITableIterator(BlockBasedTable* bbt,
     }
     prefetch_queue_.Prepare(&prefetch_targets_);
   }
+}
+
+SAITableIterator::~SAITableIterator() {
+  // Free the candidate list under the index phase.
+  bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfIndexEval);
+  std::vector<uint32_t>().swap(cand_ordinal_);
+  std::vector<uint32_t>().swap(cand_block_);
 }
 
 void SAITableIterator::MaterializeCandidates() {

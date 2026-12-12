@@ -2,6 +2,7 @@
 
 #include "benchmark_experiment.h"
 #include "rocksdb_common_option.h"
+#include "scan_profile.h"
 #include "si_index_utils.h"
 #include <algorithm>
 #include <optional>
@@ -245,28 +246,35 @@ inline ReadResult ScanByIndexMerge(
     SIQueryPlan& plan, const bit_lsm::BitLSMOptions& options, uint64_t n,
     std::function<std::vector<std::string>(const SILookup&)> GetPKList) {
   auto start = std::chrono::high_resolution_clock::now();
+  experiment::BeginScanProfile();
   // One layout per scan.
   const bit_lsm::ValueLayout layout(options);
 
   bool is_first = true;
   std::vector<std::string> merged;
-  for (auto& lookup : plan.si_lookups) {
-    auto pk_list = GetPKList(lookup);
-    if (is_first) {
-      merged = std::move(pk_list);
-      is_first = false;
-    } else {
-      std::vector<std::string> tmp;
-      std::set_intersection(merged.begin(), merged.end(), pk_list.begin(),
-                            pk_list.end(), std::back_inserter(tmp));
-      merged = std::move(tmp);
+  {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfIndexEval);
+    for (auto& lookup : plan.si_lookups) {
+      auto pk_list = GetPKList(lookup);
+      if (is_first) {
+        merged = std::move(pk_list);
+        is_first = false;
+      } else {
+        std::vector<std::string> tmp;
+        std::set_intersection(merged.begin(), merged.end(), pk_list.begin(),
+                              pk_list.end(), std::back_inserter(tmp));
+        merged = std::move(tmp);
+      }
+      if (merged.empty())
+        break;
     }
-    if (merged.empty())
-      break;
   }
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->candidates = merged.size();
 
   uint64_t matched = 0;
   if (!merged.empty()) {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfFetchValidate);
     static constexpr size_t kBatchSize = 1000000;
     rocksdb::ReadOptions ro;
 
@@ -293,6 +301,7 @@ inline ReadResult ScanByIndexMerge(
     }
   }
 
+  experiment::EndScanProfile();
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();
@@ -310,12 +319,19 @@ inline ReadResult ScanByPostFiltering(
     const bit_lsm::BitLSMOptions& options, uint64_t n,
     std::function<std::vector<std::string>(const SILookup&)> GetPKList) {
   auto start = std::chrono::high_resolution_clock::now();
+  experiment::BeginScanProfile();
   // One layout per scan.
   const bit_lsm::ValueLayout layout(options);
 
   // First SI lookup only. The caller's most_selective_attr hint reorders
   // clause_groups to put the most selective attr here.
-  auto pk_list = GetPKList(plan.si_lookups[0]);
+  std::vector<std::string> pk_list;
+  {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfIndexEval);
+    pk_list = GetPKList(plan.si_lookups[0]);
+  }
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->candidates = pk_list.size();
 
   // Filter query, every clause not solely on the first lookup's attr.
   uint32_t first_attr = plan.si_lookups[0].attr_idx;
@@ -334,6 +350,7 @@ inline ReadResult ScanByPostFiltering(
 
   uint64_t matched = 0;
   if (!pk_list.empty()) {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfFetchValidate);
     static constexpr size_t kBatchSize = 1000000;
     rocksdb::ReadOptions ro;
 
@@ -360,6 +377,7 @@ inline ReadResult ScanByPostFiltering(
     }
   }
 
+  experiment::EndScanProfile();
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();
@@ -381,11 +399,18 @@ ScanFullTable(rocksdb::TransactionDB* txn_db,
   // One layout per scan.
   const bit_lsm::ValueLayout layout(options);
   auto start = std::chrono::high_resolution_clock::now();
-  for (it->SeekToFirst(); it->Valid(); it->Next()) {
-    total++;
-    if (query.CheckCondition(it->value(), layout))
-      matched++;
+  experiment::BeginScanProfile();
+  {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfFetchValidate);
+    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+      total++;
+      if (query.CheckCondition(it->value(), layout))
+        matched++;
+    }
   }
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->candidates = total;
+  experiment::EndScanProfile();
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();

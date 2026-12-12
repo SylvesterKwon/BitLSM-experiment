@@ -144,6 +144,7 @@ class EmbeddedTableIterator : public EmbeddedInternalIterator {
                         int source_level = kMemtableSourceLevel,
                         uint64_t file_number = 0,
                         bool source_has_range_del = false);
+  ~EmbeddedTableIterator() override;
   void SeekToFirst() override;
   void Next() override;
   rocksdb::Slice key() const override;

@@ -1,5 +1,6 @@
 #include "sai_postings.h"
 #include "sai_coding.h"
+#include "scan_profile.h"
 #include <algorithm>
 
 namespace experiment::sai {
@@ -75,6 +76,8 @@ void PostingsCursor::LoadBlock(uint32_t block_idx) {
   const char* p = base_ + rel_off;
   const uint32_t lo = block_idx * kPostingsBlockSize;
   const uint32_t cnt = std::min(n_, lo + kPostingsBlockSize) - lo;
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->index_units += cnt;
   decoded_.resize(cnt);
   decoded_[0] = GetU32(p);
   p += 4;

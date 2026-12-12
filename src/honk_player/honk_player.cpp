@@ -2,6 +2,7 @@
 #include "json_record_parser.h"
 #include "resource_monitor.h"
 #include "rocksdb_common_option.h"
+#include "scan_profile.h"
 #include "taxi_schema.h"
 #include "tsv_parser.h"
 #include <algorithm>
@@ -127,6 +128,42 @@ struct IndexIoCounters {
   }
 };
 
+// The phase-profile columns of one read row, each with a leading comma. Times
+// are ms of scan-thread CPU. cpu_index_eval includes cpu_index_rank, and
+// cpu_index_eval + cpu_fragment_merge + cpu_locate + cpu_fetch_validate +
+// cpu_freshness + cpu_memtable_scan + cpu_other = cpu_thread. cpu_offthread is
+// process CPU minus cpu_thread, wait_ms is the scan wall clock minus
+// cpu_thread. Empty fields when the scan was not profiled.
+static void WritePhaseProfile(ofstream& out,
+                              const experiment::ScanProfile& profile,
+                              uint64_t elapsed_us) {
+  constexpr int kColumns = 16;
+  if (!profile.valid) {
+    for (int i = 0; i < kColumns; ++i) out << ",";
+    return;
+  }
+  const bit_lsm::PerfContext& p = profile.perf;
+  auto ms = [](uint64_t ns) { return static_cast<double>(ns) / 1e6; };
+  const uint64_t thread_ns = p.TotalCpuNanos();
+  const uint64_t rank_ns = p.cpu_ns[experiment::kPhaseIndexRank];
+  out << fixed << setprecision(6)
+      << "," << ms(p.cpu_ns[bit_lsm::kPerfIndexEval] + rank_ns)
+      << "," << ms(rank_ns)
+      << "," << ms(p.cpu_ns[experiment::kPhaseFragmentMerge])
+      << "," << ms(p.cpu_ns[experiment::kPhaseLocate])
+      << "," << ms(p.cpu_ns[bit_lsm::kPerfFetchValidate])
+      << "," << ms(p.cpu_ns[bit_lsm::kPerfFreshness])
+      << "," << ms(p.cpu_ns[bit_lsm::kPerfMemtableScan])
+      << "," << ms(p.cpu_ns[bit_lsm::kPerfOther])
+      << "," << ms(thread_ns)
+      << "," << (static_cast<double>(profile.process_cpu_ns) -
+                 static_cast<double>(thread_ns)) / 1e6
+      << "," << static_cast<double>(elapsed_us) / 1e3 - ms(thread_ns)
+      << "," << p.candidates << "," << p.index_units
+      << "," << p.freshness_skipped << "," << p.freshness_multiget
+      << "," << p.memtable_entries;
+}
+
 int main(int argc, char* argv[]) {
   cxxopts::Options opts("honk-player", "Taxi data workload driver");
   opts.allow_unrecognised_options();
@@ -152,7 +189,10 @@ int main(int argc, char* argv[]) {
      cxxopts::value<uint64_t>()->default_value("0"))
     ("resource_monitor",
      "Sample RSS + per-thread CPU at every 1M checkpoint",
-     cxxopts::value<bool>()->default_value("false"));
+     cxxopts::value<bool>()->default_value("false"))
+    ("phase_profile",
+     "Per-query CPU breakdown by read-path phase (0|1)",
+     cxxopts::value<int>()->default_value("0"));
   // clang-format on
 
   auto result = opts.parse(argc, argv);
@@ -173,6 +213,7 @@ int main(int argc, char* argv[]) {
   bool no_csv = result["no_csv"].as<bool>();
   uint64_t query_limit = result["query_limit"].as<uint64_t>();
   bool resource_monitor_enabled = result["resource_monitor"].as<bool>();
+  experiment::SetScanProfileEnabled(result["phase_profile"].as<int>() != 0);
 
   pthread_setname_np(pthread_self(), "writer");
 
@@ -258,7 +299,12 @@ int main(int argc, char* argv[]) {
                   "rchar_mb,disk_read_mb,syscr,"
                   "cpu_user_ms,cpu_sys_ms,"
                   "idx_reads,idx_read_mb,idx_cache_hits,idx_cache_misses,"
-                  "time_elapsed_us,disk_read_bytes\n";
+                  "time_elapsed_us,disk_read_bytes,"
+                  "cpu_index_eval,cpu_index_rank,cpu_fragment_merge,"
+                  "cpu_locate,cpu_fetch_validate,cpu_freshness,"
+                  "cpu_memtable_scan,cpu_other,cpu_thread,cpu_offthread,"
+                  "wait_ms,candidates,index_units,freshness_skipped,"
+                  "freshness_multiget,memtable_entries\n";
     }
   };
 
@@ -458,6 +504,7 @@ int main(int argc, char* argv[]) {
           const long long syscr_before = ReadIoCounter("syscr");
           const CpuTime cpu_before = CpuTime::Read();
           auto scan_result = binding->Scan(query);
+          const experiment::ScanProfile profile = experiment::TakeScanProfile();
           if (!scan_result.ok) {
             // `matched` is partial after a failed scan.
             cerr << "ERROR: scan stopped on an error; aborting run\n";
@@ -495,7 +542,9 @@ int main(int argc, char* argv[]) {
                      << "," << idx.reads << "," << fixed << setprecision(6)
                      << (static_cast<double>(idx.bytes) / (1 << 20)) << ","
                      << idx.cache_hits << "," << idx.cache_misses << ","
-                     << scan_result.elapsed_us << "," << disk_bytes << "\n";
+                     << scan_result.elapsed_us << "," << disk_bytes;
+            WritePhaseProfile(read_csv, profile, scan_result.elapsed_us);
+            read_csv << "\n";
             read_csv.flush();
           }
           reads++;
