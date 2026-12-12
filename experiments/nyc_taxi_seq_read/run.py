@@ -34,7 +34,14 @@ from run_common import (
 )
 
 EXP_DIR = os.path.dirname(os.path.abspath(__file__))
-BINARY = os.path.join(PROJECT_ROOT, "build", "bin", "honk_player")
+
+
+def binary_path(build_dir: str) -> str:
+    """honk_player of a build directory, relative to PROJECT_ROOT or absolute."""
+    return os.path.join(PROJECT_ROOT, build_dir, "bin", "honk_player")
+
+
+BINARY = binary_path("build")
 
 DB_PARAMS = ["rho", "bloom_bits"]
 
@@ -52,8 +59,8 @@ def workload_stem(path: str) -> str:
 
 def build_command(method_name: str, workload: str, db_path: str,
                   output_dir: str, combo: dict, common_params: dict,
-                  query_limit: int = 0) -> list:
-    cmd = [BINARY,
+                  query_limit: int = 0, binary: str = BINARY) -> list:
+    cmd = [binary,
            "--binding", method_name,
            "--workload", workload,
            "--db_path", db_path,
@@ -69,7 +76,8 @@ def build_command(method_name: str, workload: str, db_path: str,
 
 def run(config_path: str, dry_run: bool, method_filter: list,
         cooldown: int, hw_reset: bool, pk_mode: str, warmup: bool = False,
-        start_from: int = 1):
+        start_from: int = 1, build_dir: str = "build"):
+    binary = binary_path(build_dir)
     with open(config_path) as f:
         config = json.load(f)
 
@@ -110,7 +118,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
             print()
 
         if not dry_run:
-            write_run_meta(output_dir, config_path, config, BINARY, log_path)
+            write_run_meta(output_dir, config_path, config, binary, log_path)
 
         global_idx = 0
         warmed_up_dbs = set()
@@ -137,7 +145,8 @@ def run(config_path: str, dry_run: bool, method_filter: list,
                     wl_stem = workload_stem(workload)
                     db_path = f"{db_path_base}/{pk_mode}/{name}/{encode_method_params(combo)}"
                     cmd = build_command(name, workload, db_path, output_dir,
-                                        combo, common_params, query_limit)
+                                        combo, common_params, query_limit,
+                                        binary)
 
                     print(f"[{global_idx}/{total_runs}] [{wl_stem}][{name}] {' '.join(cmd)}")
 
@@ -159,7 +168,7 @@ def run(config_path: str, dry_run: bool, method_filter: list,
                             try:
                                 warmup_cmd = build_command(
                                     name, tmp_path, db_path, output_dir,
-                                    combo, common_params)
+                                    combo, common_params, binary=binary)
                                 rc, _ = run_process(warmup_cmd)
                                 if rc != 0:
                                     sys.exit(f"Warmup failed (exit {rc}): {' '.join(warmup_cmd)}")
@@ -191,6 +200,9 @@ def main():
                         help="PK regime; selects which DB namespace to read (REQUIRED)")
     parser.add_argument("--warmup", action="store_true",
                         help="Run one warmup query per DB before measuring")
+    parser.add_argument("--build-dir", default="build",
+                        help="Build directory holding bin/honk_player "
+                             "(default: build)")
     args = parser.parse_args()
 
     maybe_run_as_daemon(args)
@@ -198,7 +210,8 @@ def main():
     method_filter = parse_method_filter(args)
     run(args.config, dry_run=args.dry_run, method_filter=method_filter,
         cooldown=args.cooldown, hw_reset=args.hw_reset,
-        pk_mode=args.pk_mode, warmup=args.warmup, start_from=args.start_from)
+        pk_mode=args.pk_mode, warmup=args.warmup, start_from=args.start_from,
+        build_dir=args.build_dir)
 
 
 if __name__ == "__main__":
