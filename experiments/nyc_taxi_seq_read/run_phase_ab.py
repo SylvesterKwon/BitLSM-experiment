@@ -56,6 +56,13 @@ def sst_listing(db_path: str) -> dict:
             if e.name.endswith(".sst")}
 
 
+def abort(message: str):
+    """Exit with `message` on stdout too: the run log captures stdout only,
+    and daemon mode discards stderr."""
+    print(message, flush=True)
+    sys.exit(message)
+
+
 def binary_stat(path: str) -> dict:
     st = os.stat(path)
     return {"path": path, "size": st.st_size,
@@ -172,7 +179,7 @@ def main():
                     if args.dry_run or idx < args.start_from:
                         continue
                     if not os.path.exists(db_path):
-                        sys.exit(f"DB path does not exist: {db_path}")
+                        abort(f"DB path does not exist: {db_path}")
                     os.makedirs(arm_dir, exist_ok=True)
                     if db_path not in sst_before:
                         sst_before[db_path] = sst_listing(db_path)
@@ -180,7 +187,7 @@ def main():
                               f"{len(sst_before[db_path])} SST files recorded")
                     rc, _ = run_process(cmd)
                     if rc != 0:
-                        sys.exit(f"Run failed (exit {rc}): {' '.join(cmd)}")
+                        abort(f"Run failed (exit {rc}): {' '.join(cmd)}")
                     sst_after = sst_listing(db_path)
                     if sst_after != sst_before[db_path]:
                         before = sst_before[db_path]
@@ -188,9 +195,10 @@ def main():
                         new = sorted(set(sst_after) - set(before))
                         resized = sorted(n for n in set(before) & set(sst_after)
                                          if before[n] != sst_after[n])
-                        sys.exit(f"[sst-guard] SST files of {db_path} changed "
-                                 f"during run {idx}: removed {gone}, added "
-                                 f"{new}, resized {resized}. Aborting.")
+                        abort(f"[sst-guard] SST files of {db_path} changed "
+                              f"during run {idx}: {len(gone)} removed, "
+                              f"{len(new)} added, {len(resized)} resized. "
+                              f"Aborting.")
                     print(f"  [sst-guard] {db_path}: unchanged")
                     print()
                     if args.hw_reset:
