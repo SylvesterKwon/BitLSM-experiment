@@ -9,11 +9,13 @@
 #include <atomic>
 #include <chrono>
 #include <cxxopts.hpp>
+#include <dirent.h>
 #include <filesystem>
 #include <fstream>
 #include <sys/resource.h>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <pthread.h>
@@ -164,6 +166,40 @@ static void WritePhaseProfile(ofstream& out,
       << "," << p.memtable_entries;
 }
 
+// One line of on-CPU time per thread name, summed over the live threads of
+// that name, from /proc/self/task/*/schedstat. process_ms is the process CPU
+// clock and also covers threads that have exited, so process_ms - live_ms is
+// their share. self_ms is the calling thread alone, since threads it spawned
+// inherit its name. Two such lines bracket a run and attribute the CPU the
+// scan thread did not spend itself.
+static void LogThreadCpu(const char* label) {
+  map<string, pair<uint64_t, int>> by_name;
+  uint64_t live_ns = 0;
+  if (DIR* dir = opendir("/proc/self/task")) {
+    while (auto* ent = readdir(dir)) {
+      if (ent->d_name[0] == '.') continue;
+      const string base = string("/proc/self/task/") + ent->d_name;
+      string comm;
+      getline(ifstream(base + "/comm") >> ws, comm);
+      for (char& c : comm)
+        if (c == ' ') c = '_';
+      uint64_t ns = 0;
+      ifstream(base + "/schedstat") >> ns;
+      by_name[comm].first += ns;
+      by_name[comm].second++;
+      live_ns += ns;
+    }
+    closedir(dir);
+  }
+  cout << "[threads] " << label << fixed << setprecision(3)
+       << " process_ms=" << experiment::ProcessCpuNanos() / 1e6
+       << " live_ms=" << live_ns / 1e6
+       << " self_ms=" << bit_lsm::ThreadCpuNanos() / 1e6;
+  for (const auto& [name, v] : by_name)
+    cout << " " << name << "=" << v.first / 1e6 << "(" << v.second << ")";
+  cout << defaultfloat << setprecision(6) << endl;
+}
+
 int main(int argc, char* argv[]) {
   cxxopts::Options opts("honk-player", "Taxi data workload driver");
   opts.allow_unrecognised_options();
@@ -213,7 +249,8 @@ int main(int argc, char* argv[]) {
   bool no_csv = result["no_csv"].as<bool>();
   uint64_t query_limit = result["query_limit"].as<uint64_t>();
   bool resource_monitor_enabled = result["resource_monitor"].as<bool>();
-  experiment::SetScanProfileEnabled(result["phase_profile"].as<int>() != 0);
+  const bool phase_profile = result["phase_profile"].as<int>() != 0;
+  experiment::SetScanProfileEnabled(phase_profile);
 
   pthread_setname_np(pthread_self(), "writer");
 
@@ -254,6 +291,7 @@ int main(int argc, char* argv[]) {
 
   auto taxi_opts = honk::BuildTaxiBitLSMOptions(indexed_indices);
   binding->Open(argc, argv, db_path, taxi_opts);
+  if (phase_profile) LogThreadCpu("after_open");
 
   filesystem::create_directories(output_dir);
   string workload_stem =
@@ -583,6 +621,7 @@ int main(int argc, char* argv[]) {
     drain_ms = drained_elapsed - put_elapsed;
   }
 
+  if (phase_profile) LogThreadCpu("before_close");
   binding->Close();
 
   auto total_elapsed = chrono::duration_cast<chrono::milliseconds>(
