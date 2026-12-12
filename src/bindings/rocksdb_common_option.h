@@ -37,6 +37,11 @@ inline void ApplyRocksdbCommonOptions(rocksdb::Options& opts) {
     direct = false;
   opts.use_direct_reads = direct;
   opts.use_direct_io_for_flush_and_compaction = direct;
+  // No age-triggered rewrites. RocksDB's default ttl recompacts every file 30
+  // days after it was written, which reshapes a DB that is read long after it
+  // was built.
+  opts.ttl = 0;
+  opts.periodic_compaction_seconds = 0;
   // Write-amplification runs install their own Statistics before calling this.
   // Keep it.
   if (!opts.statistics) opts.statistics = SharedCacheStatistics();
