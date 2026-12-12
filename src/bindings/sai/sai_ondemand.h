@@ -49,6 +49,8 @@ class PostingsCursorOnDemand : public RowCursor {
  public:
   PostingsCursorOnDemand(BlobSource* src, uint32_t list_off,
                          uint32_t known_extent_len = 0);
+  // Reports the postings this cursor decoded to the scan profile.
+  ~PostingsCursorOnDemand() override;
   bool Valid() const override { return valid_; }
   uint32_t Row() const override { return decoded_[pos_]; }
   void Next() override;
@@ -64,6 +66,7 @@ class PostingsCursorOnDemand : public RowCursor {
   uint32_t n_ = 0, nblocks_ = 0;
   uint32_t cur_block_ = 0;
   std::vector<uint32_t> decoded_;
+  uint64_t decoded_total_ = 0;  // postings decoded over the cursor's life
   std::string scratch_;
   PinnedExtent local_;     // the list, pinned for the cursor's lifetime
   bool local_ok_ = false;  // false -> per-block fallback through src_

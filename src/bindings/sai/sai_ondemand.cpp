@@ -99,6 +99,11 @@ PostingsCursorOnDemand::PostingsCursorOnDemand(BlobSource* src,
   valid_ = src_->ok();
 }
 
+PostingsCursorOnDemand::~PostingsCursorOnDemand() {
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->index_units += decoded_total_;
+}
+
 uint32_t PostingsCursorOnDemand::SkipU32(uint32_t rel_to_list) {
   // local_.data() serves both pin kinds, cache entry or owned buffer.
   return local_ok_ ? GetU32(local_.data() + rel_to_list)
@@ -124,8 +129,7 @@ void PostingsCursorOnDemand::LoadBlock(uint32_t block_idx) {
     valid_ = false;
     return;
   }
-  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
-    perf->index_units += cnt;
+  decoded_total_ += cnt;
   decoded_.resize(cnt);
   decoded_[0] = GetU32(p);
   p += 4;
