@@ -10,6 +10,9 @@ Reads <result_dir>/<arm>/rep<k>/*_read_log.csv and writes three CSVs into
                               the process-minus-thread CPU gap, from arm `on`
   phase_profile_overhead.csv  per (method, k, arm pair): median latency of
                               each arm and the paired per-query delta
+  phase_profile_reference.csv with --reference-dir, per (method, k, arm):
+                              records_matched against an earlier result
+                              directory and the two median latencies
 
 A query's value in an arm is its median over the repetitions. Deltas pair the
 same query across two arms.
@@ -18,6 +21,7 @@ Usage:
     python3 experiments/nyc_taxi_seq_read/summarize_phase_profile.py <result_dir>
         [--candidates-dir <count_candidates result>]
         [--pred-matches-dir <count_pred_matches result>]
+        [--reference-dir <earlier nyc_taxi_seq_read result>]
 """
 
 import argparse
@@ -103,10 +107,12 @@ def summarize_on(result_dir, on):
                 offs.append(cols["cpu_offthread"][i])
         offs.sort()
         med_thread = st.median(thread.values())
+        pct = lambda p: offs[int(p * (len(offs) - 1))]
         checks.append([
             method, sel, k, len(gaps), f"{max(gaps):.6f}",
-            f"{med_thread:.6f}", f"{st.median(offs):.6f}",
-            f"{offs[int(0.95 * (len(offs) - 1))]:.6f}", f"{offs[-1]:.6f}",
+            f"{med_thread:.6f}", f"{offs[0]:.6f}", f"{st.median(offs):.6f}",
+            f"{pct(0.95):.6f}", f"{pct(0.99):.6f}", f"{offs[-1]:.6f}",
+            f"{sum(offs):.6f}", sum(1 for o in offs if o > 0.1),
             f"{100 * st.median(offs) / med_thread:.3f}" if med_thread else "",
         ])
 
@@ -118,8 +124,11 @@ def summarize_on(result_dir, on):
     write_csv(os.path.join(result_dir, "phase_profile_checks.csv"),
               ["method", "selectivity", "k", "samples",
                "max_abs_phase_sum_minus_thread_ms", "cpu_thread_median_ms",
-               "cpu_offthread_median_ms", "cpu_offthread_p95_ms",
-               "cpu_offthread_max_ms", "cpu_offthread_median_pct_of_thread"],
+               "cpu_offthread_min_ms", "cpu_offthread_median_ms",
+               "cpu_offthread_p95_ms", "cpu_offthread_p99_ms",
+               "cpu_offthread_max_ms", "cpu_offthread_sum_ms",
+               "samples_offthread_over_0.1ms",
+               "cpu_offthread_median_pct_of_thread"],
               checks)
 
 
@@ -156,6 +165,43 @@ def summarize_overhead(result_dir, arms):
                "median_diff_pct_of_a", "paired_delta_median_ms",
                "paired_delta_median_pct_of_a", "queries_b_slower",
                "matched_equal"],
+              rows)
+
+
+def summarize_reference(result_dir, arms, reference_dir):
+    """records_matched and median latency of every arm against an earlier
+    result directory. The reference logs carry integer ms only, so both
+    medians are taken over ms truncated the same way."""
+    rows = []
+    for arm in ("base", "off", "on"):
+        for key in sorted(arms.get(arm, {}),
+                          key=lambda x: (float(x[1]), x[3], x[2])):
+            workload, sel, k, method = key
+            path = os.path.join(reference_dir,
+                                f"{workload}_{method}_read_log.csv")
+            if not os.path.exists(path):
+                continue
+            with open(path, newline="") as f:
+                ref = {int(r["query_id"]): r for r in csv.DictReader(f)}
+            matched = per_query(arms[arm][key], "records_matched")
+            latency = per_query(arms[arm][key], "latency_ms")
+            common = sorted(set(matched) & set(ref))
+            if not common:
+                continue
+            bad = [q for q in common
+                   if int(ref[q]["records_matched"]) != matched[q]]
+            med_ref = st.median(float(ref[q]["time_elapsed_ms"])
+                                for q in common)
+            med_now = st.median(float(int(latency[q])) for q in common)
+            rows.append([
+                method, sel, k, arm, len(common), len(bad),
+                f"{med_ref:.1f}", f"{med_now:.1f}",
+                f"{100 * (med_now - med_ref) / med_ref:.2f}" if med_ref else "",
+            ])
+    write_csv(os.path.join(result_dir, "phase_profile_reference.csv"),
+              ["method", "selectivity", "k", "arm", "queries",
+               "records_matched_mismatches", "reference_latency_median_ms",
+               "latency_median_ms", "diff_pct_of_reference"],
               rows)
 
 
@@ -196,6 +242,9 @@ def main():
                     help="count_candidates.py result directory")
     ap.add_argument("--pred-matches-dir", default=None,
                     help="count_pred_matches.py result directory")
+    ap.add_argument("--reference-dir", default=None,
+                    help="Earlier nyc_taxi_seq_read result directory to "
+                         "compare records_matched and latency against")
     args = ap.parse_args()
 
     arms = {arm: load_arm(args.result_dir, arm)
@@ -204,6 +253,8 @@ def main():
         raise SystemExit(f"No arm `on` read logs under {args.result_dir}")
     summarize_on(args.result_dir, arms["on"])
     summarize_overhead(args.result_dir, arms)
+    if args.reference_dir:
+        summarize_reference(args.result_dir, arms, args.reference_dir)
     cross_check(arms["on"], args.candidates_dir, args.pred_matches_dir)
 
 

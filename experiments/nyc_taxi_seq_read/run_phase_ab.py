@@ -14,6 +14,10 @@ The arms of a cell run back to back and their order rotates per cell and per
 repetition. Each arm writes its read CSVs to <result>/<arm>/rep<k>/.
 summarize_phase_profile.py reads that layout.
 
+The arms are comparable only while the LSM stays as it is, so the SST files
+of each DB (name and size) are recorded before its first run and compared
+after every run. Any change aborts the sweep.
+
 Usage:
     python3 experiments/nyc_taxi_seq_read/run_phase_ab.py exp_set/<params>.json \\
         --pk_mode uuid --build-dir build-perfctx \\
@@ -46,6 +50,12 @@ from run_common import (  # noqa: E402
 )
 
 
+def sst_listing(db_path: str) -> dict:
+    """{name: size} of the SST files of a DB directory."""
+    return {e.name: e.stat().st_size for e in os.scandir(db_path)
+            if e.name.endswith(".sst")}
+
+
 def binary_stat(path: str) -> dict:
     st = os.stat(path)
     return {"path": path, "size": st.st_size,
@@ -65,6 +75,8 @@ def main():
                         help="Comma-separated arms to run "
                              "(default: off,on, plus base with --base-build-dir)")
     parser.add_argument("--reps", type=int, default=1)
+    parser.add_argument("--db-path-base", default=None,
+                        help="Override the exp_set's db_path_base")
     args = parser.parse_args()
 
     if args.arms:
@@ -88,7 +100,7 @@ def main():
         config = json.load(f)
     exp_set_name = os.path.splitext(os.path.basename(args.config))[0]
     exp_label = f"nyc_taxi_seq_read_phase_ab_{exp_set_name}"
-    db_path_base = config["db_path_base"]
+    db_path_base = args.db_path_base or config["db_path_base"]
     workloads = resolve_workload_paths(config["workload"])
     # phase_profile is the arm's, not the exp_set's.
     common_params = {k: v for k, v in config.get("common_params", {}).items()
@@ -111,6 +123,7 @@ def main():
     try:
         print(f"config   : {args.config}")
         print(f"label    : {exp_label}")
+        print(f"db base  : {db_path_base}")
         print(f"arms     : {', '.join(arms)}")
         for arm in arms:
             print(f"           - {arm}: {binaries[arm]}")
@@ -136,6 +149,7 @@ def main():
                     cooldown_sleep(args.cooldown)
 
         idx = 0
+        sst_before = {}
         for rep in range(1, args.reps + 1):
             for cell_idx, (workload, method, combo) in enumerate(cells):
                 name = method["name"]
@@ -160,9 +174,24 @@ def main():
                     if not os.path.exists(db_path):
                         sys.exit(f"DB path does not exist: {db_path}")
                     os.makedirs(arm_dir, exist_ok=True)
+                    if db_path not in sst_before:
+                        sst_before[db_path] = sst_listing(db_path)
+                        print(f"  [sst-guard] {db_path}: "
+                              f"{len(sst_before[db_path])} SST files recorded")
                     rc, _ = run_process(cmd)
                     if rc != 0:
                         sys.exit(f"Run failed (exit {rc}): {' '.join(cmd)}")
+                    sst_after = sst_listing(db_path)
+                    if sst_after != sst_before[db_path]:
+                        before = sst_before[db_path]
+                        gone = sorted(set(before) - set(sst_after))
+                        new = sorted(set(sst_after) - set(before))
+                        resized = sorted(n for n in set(before) & set(sst_after)
+                                         if before[n] != sst_after[n])
+                        sys.exit(f"[sst-guard] SST files of {db_path} changed "
+                                 f"during run {idx}: removed {gone}, added "
+                                 f"{new}, resized {resized}. Aborting.")
+                    print(f"  [sst-guard] {db_path}: unchanged")
                     print()
                     if args.hw_reset:
                         reset_hardware(db_path_base)

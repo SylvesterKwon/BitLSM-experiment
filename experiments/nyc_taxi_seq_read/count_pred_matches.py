@@ -36,6 +36,8 @@ def main():
     parser.add_argument("--pk_mode", choices=["uuid", "ulid"], required=True)
     parser.add_argument("--build-dir", default="build",
                         help="Build directory holding bin/pred_matches")
+    parser.add_argument("--db-path-base", default=None,
+                        help="Override the exp_set's db_path_base")
     parser.add_argument("--query_limit", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -45,7 +47,8 @@ def main():
         config = json.load(f)
     exp_set = os.path.splitext(os.path.basename(args.config))[0]
     common = config.get("common_params", {})
-    db_path = f"{config['db_path_base']}/{args.pk_mode}/si-ck/default"
+    db_path_base = args.db_path_base or config["db_path_base"]
+    db_path = f"{db_path_base}/{args.pk_mode}/si-ck/default"
     output_dir = None if args.dry_run else make_result_dir(
         f"nyc_taxi_seq_read_pred_matches_{exp_set}")
     if output_dir:
