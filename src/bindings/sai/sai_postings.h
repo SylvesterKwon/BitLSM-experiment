@@ -38,6 +38,8 @@ class PostingsBuilder {
 class PostingsCursor : public RowCursor {
  public:
   explicit PostingsCursor(const char* list_base);
+  // Reports the postings this cursor decoded to the scan profile.
+  ~PostingsCursor() override;
   uint32_t Count() const { return n_; }
   bool Valid() const override { return valid_; }
   uint32_t Row() const override { return decoded_[pos_]; }
@@ -51,6 +53,7 @@ class PostingsCursor : public RowCursor {
   const char* skip_;  // skip table start
   uint32_t cur_block_ = 0;
   std::vector<uint32_t> decoded_;  // current block's postings
+  uint64_t decoded_total_ = 0;     // postings decoded over the cursor's life
   uint32_t pos_ = 0;
   bool valid_ = false;
 };

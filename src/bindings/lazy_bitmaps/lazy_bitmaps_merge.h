@@ -12,6 +12,7 @@
 #include <rocksdb/slice.h>
 
 #include "lazy_bitmaps_keys.h"
+#include "scan_profile.h"
 
 namespace experiment::lazy_bitmaps {
 
@@ -25,6 +26,7 @@ class RoaringOrMergeOperator : public rocksdb::MergeOperator {
 
   bool FullMergeV2(const MergeOperationInput& in,
                    MergeOperationOutput* out) const override {
+    bit_lsm::PerfPhaseScope perf_scope(kPhaseFragmentMerge);
     std::vector<roaring::Roaring> parts;
     parts.reserve(in.operand_list.size() + 1);
     if (in.existing_value)

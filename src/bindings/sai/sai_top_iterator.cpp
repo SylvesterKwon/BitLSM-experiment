@@ -11,8 +11,10 @@
 #include <cstdlib>
 #include <iostream>
 #include <numeric>
+#include <optional>
 
 #include "bit_lsm_option.h"
+#include "scan_profile.h"
 #include "rocksdb/db.h"
 #include "rocksdb/snapshot.h"
 #include "table/block_based/block_based_table_reader.h"
@@ -133,7 +135,9 @@ void SAIIterator::FetchNextBatch(uint32_t batch_size) {
     if (keep_scan_rows) candidate_values_.reserve(batch_size);
 
     // Collect candidate keys, plus the scan's row and provenance when the check
-    // is enabled.
+    // is enabled. The freshness scope below nests inside this one and ends
+    // before the ordered merge, where the predicate is evaluated.
+    bit_lsm::PerfPhaseScope collect_scope(bit_lsm::kPerfFetchValidate);
     while (smi_->Valid() && candidate_keys_.size() < batch_size) {
       ParsedInternalKey ikey;
       s = rocksdb::ParseInternalKey(smi_->key(), &ikey, false);
@@ -172,6 +176,8 @@ void SAIIterator::FetchNextBatch(uint32_t batch_size) {
 
     // Which candidates need the re-fetch: none on a settled DB, all with the
     // check off.
+    std::optional<bit_lsm::PerfPhaseScope> freshness_scope;
+    freshness_scope.emplace(bit_lsm::kPerfFreshness);
     dirty_idx_.clear();
     if (authoritative_scan_) {
       // nothing to fetch
@@ -199,6 +205,11 @@ void SAIIterator::FetchNextBatch(uint32_t batch_size) {
       std::iota(dirty_idx_.begin(), dirty_idx_.end(), 0);
     }
 
+    if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled) {
+      perf->freshness_skipped += candidate_keys_.size() - dirty_idx_.size();
+      perf->freshness_multiget += dirty_idx_.size();
+    }
+
     // MultiGet the dirty subset.
     std::vector<Slice> candidate_key_slices;
     candidate_key_slices.reserve(dirty_idx_.size());
@@ -217,6 +228,7 @@ void SAIIterator::FetchNextBatch(uint32_t batch_size) {
 
     // Ordered merge. Both branches run SAICodec::Evaluate. Index mode defers
     // the post-filter to this step.
+    freshness_scope.reset();
     size_t d = 0;
     for (uint32_t i = 0; i < candidate_keys_.size(); ++i) {
       if (d >= dirty_idx_.size() || dirty_idx_[d] != i) {
@@ -255,7 +267,10 @@ void SAIIterator::FetchNextBatch(uint32_t batch_size) {
 }
 
 void SAIIterator::SeekToFirst() {
-  smi_->SeekToFirst();
+  {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfFetchValidate);
+    smi_->SeekToFirst();
+  }
   latest_user_key_added.clear();
 
   FetchNextBatch(1024);
@@ -285,6 +300,7 @@ Slice SAIIterator::value() const {
 // per-SSTable posting counts. Only the `limit` most selective are
 // intersected. Memtables are not ranked. Counts come from inline metadata.
 void SAIIterator::BuildPlan() {
+  bit_lsm::PerfPhaseScope perf_scope(kPhaseIndexRank);
   std::vector<SAIFact> facts = ExtractFacts(query_, options_);
   if (facts.empty()) {
     plan_.full_scan = true;

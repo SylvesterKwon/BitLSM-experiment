@@ -1,6 +1,7 @@
 #include "no_index_binding.h"
 #include "bit_lsm_utils.h"
 #include "rocksdb_common_option.h"
+#include "scan_profile.h"
 #include <chrono>
 #include <cxxopts.hpp>
 #include <iostream>
@@ -70,11 +71,18 @@ ScanResult NoIndexBinding::Scan(BitLSMQuery& query) {
   uint64_t matched = 0;
   uint64_t total = 0;
   auto start = std::chrono::high_resolution_clock::now();
-  for (it->SeekToFirst(); it->Valid(); it->Next()) {
-    total++;
-    if (query.CheckCondition(it->value(), *layout_))
-      matched++;
+  BeginScanProfile();
+  {
+    bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfFetchValidate);
+    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+      total++;
+      if (query.CheckCondition(it->value(), *layout_))
+        matched++;
+    }
   }
+  if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+    perf->candidates = total;
+  EndScanProfile();
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                      std::chrono::high_resolution_clock::now() - start)
                      .count();

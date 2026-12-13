@@ -131,6 +131,7 @@ foreach(TOOL_SRC ${TOOL_SOURCES})
     add_executable(${TOOL_NAME} ${TOOL_SRC})
     target_include_directories(${TOOL_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/bindings
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/src/honk_player
         ${EMBEDDED_ROCKSDB_DIR}
         ${EMBEDDED_ROCKSDB_DIR}/include

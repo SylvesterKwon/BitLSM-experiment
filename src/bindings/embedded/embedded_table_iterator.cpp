@@ -14,6 +14,7 @@
   64  // needed to include block_based_table_reader.h with other internal headers
 
 #include "embedded_iterator.h"
+#include "scan_profile.h"
 #include "embedded_value_codec.h"
 #include "embedded_bloom.h"
 #include "embedded_index.h"
@@ -49,6 +50,7 @@ EmbeddedTableIterator::EmbeddedTableIterator(BlockBasedTable* bbt,
       file_number_(file_number),
       source_has_range_del_(source_has_range_del),
       prefetch_queue_(bbt, options_.scan_prefetch_depth) {
+  bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfIndexEval);
   // Pins the index entry for this iterator's lifetime, see udi_entry_.
   Status s = bbt_->GetUserDefinedIndexReader(ReadOptions(), &udi_entry_);
   if (!s.ok()) {
@@ -61,6 +63,12 @@ EmbeddedTableIterator::EmbeddedTableIterator(BlockBasedTable* bbt,
   idx_ = static_cast<EmbeddedIndexReader*>(udi_entry_.GetValue()->reader());
 
   SelectCandidateBlocks();
+}
+
+EmbeddedTableIterator::~EmbeddedTableIterator() {
+  // Free the candidate block list under the index phase.
+  bit_lsm::PerfPhaseScope perf_scope(bit_lsm::kPerfIndexEval);
+  std::vector<rocksdb::BlockHandle>().swap(candidate_blocks_);
 }
 
 void EmbeddedTableIterator::SelectCandidateBlocks() {
@@ -284,7 +292,9 @@ void EmbeddedTableIterator::LoadNextBlock() {
     // prev_known resets per block. The first entry's predecessor is in the
     // previous block, which pruning may have skipped.
     bool prev_known = false;
+    uint64_t block_rows = 0;
     for (biter_->SeekToFirst(); biter_->Valid(); biter_->Next()) {
+      ++block_rows;
       ParsedInternalKey ikey;
       Status ps = rocksdb::ParseInternalKey(biter_->key(), &ikey, false);
       if (!ps.ok()) {
@@ -320,6 +330,9 @@ void EmbeddedTableIterator::LoadNextBlock() {
           shadowed_buf_.push_back(in_file_shadowed ? 1 : 0);
       }
     }
+
+    if (bit_lsm::PerfContext* perf = bit_lsm::GetPerfContext(); perf->enabled)
+      perf->candidates += block_rows;
 
     if (!keys_buf_.empty()) {
       buf_idx_ = 0;
