@@ -232,8 +232,8 @@ void GlobalSABIBuilder::RangeAttrBuf::Sort() {
 }
 
 // Bin thresholds for one kRange attribute. Cuts the sorted values into
-// `bitmap_nums[i]` bins of near-equal row mass. Every cut is a value that
-// occurs, taken at a run start.
+// `bitmap_nums[i]` bins of near-equal row mass, none of them empty. Every cut is
+// a value that occurs, taken at a run start.
 void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
   const uint32_t bins = bitmap_index_.bitmap_nums[i];
   RangeAttrBuf& buf = get<RangeAttrBuf>(attr_buf_[i]);
@@ -271,7 +271,9 @@ void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
       const bool nearer_before =
           std::abs(static_cast<double>(cur) - target) <=
           std::abs(static_cast<double>(cur + run) - target);
-      if (own_bin || nearer_before) {
+      // The runs left fit one to a bin in the bins left after this one.
+      const bool one_each = run_cnt - r < remaining_bins;
+      if (own_bin || nearer_before || one_each) {
         boundaries.push_back(v[sorted[runs[r]]]);
         boundary_run.push_back(static_cast<uint32_t>(r));
         remaining_mass -= cur;
@@ -282,12 +284,11 @@ void GlobalSABIBuilder::SetRangeBinningPolicy(uint32_t i) {
     cur += run;
   }
 
-  // Fill the remaining thresholds with the data max. Spare bins stay empty.
-  const string max_value(v[sorted.back()]);
-  while (boundaries.size() < static_cast<size_t>(bins) + 1) {
-    boundaries.push_back(max_value);
-    boundary_run.push_back(static_cast<uint32_t>(run_cnt - 1));
-  }
+  // bins <= distinct, so the sweep closed exactly bins-1 times. The last
+  // threshold is the data max.
+  assert(remaining_bins == 1);
+  boundaries.push_back(v[sorted.back()]);
+  boundary_run.push_back(static_cast<uint32_t>(run_cnt - 1));
 
   // Bin of a row = (boundaries <= value) - 1, clamped. Computed via run
   // indices in one pass.
@@ -479,7 +480,9 @@ void GlobalSABIBuilder::SetGlobalEqualityBinningPolicy(uint32_t i) {
 }
 
 // Global boundaries clamped to this SST's [min, max], so the reader's min/max
-// skip sees this SST's bounds. A row equal to max moves to the last bin.
+// skip sees this SST's bounds. A row equal to max moves to the last bin. When
+// every bin holds exactly one value the boundaries are those values instead:
+// SABIReader takes a one-value bin's boundary as its value.
 void GlobalSABIBuilder::SetGlobalRangeBinningPolicy(uint32_t i) {
   const uint32_t bins = bitmap_index_.bitmap_nums[i];
   RangeAttrBuf& buf = get<RangeAttrBuf>(attr_buf_[i]);
@@ -509,12 +512,20 @@ void GlobalSABIBuilder::SetGlobalRangeBinningPolicy(uint32_t i) {
   // Bin = (boundaries <= value) - 1, clamped.
   buf.bin_of_row.resize(sorted.size());
   const size_t run_cnt = runs.size() - 1;
+  bool one_value_bins = run_cnt == bins;
   for (size_t r = 0; r < run_cnt; ++r) {
     const uint32_t passed = boundaries.UpperBound(v[sorted[runs[r]]]);
     uint32_t bin = passed == 0 ? 0 : passed - 1;
     if (bin >= bins) bin = bins - 1;
+    one_value_bins = one_value_bins && bin == r;
     for (uint32_t k = runs[r]; k < runs[r + 1]; ++k)
       buf.bin_of_row[sorted[k]] = bin;
+  }
+  if (one_value_bins) {
+    boundaries.clear();
+    for (size_t r = 0; r < run_cnt; ++r)
+      boundaries.push_back(v[sorted[runs[r]]]);
+    boundaries.push_back(mx);
   }
 
   bitmap_index_.binning_policy[i] = std::move(boundaries);

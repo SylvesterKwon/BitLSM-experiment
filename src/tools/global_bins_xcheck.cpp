@@ -316,6 +316,48 @@ void CheckGlobalCorrectness(const Schema& s, const std::vector<Row>& data,
             << " global=" << global_candidates << "\n";
 }
 
+// One value per bin, none of them a policy threshold. The reader takes the
+// boundary of a one-value bin as that value.
+void CheckOneValueBins() {
+  Schema s;
+  s.name = "one-value-bins";
+  s.opts.attr_num = 1;
+  s.opts.attr_specs = {AttrSpec(IndexType::kRange, PhysicalType::kFloat, 8)};
+  s.opts.rho = 0.25;
+  const bit_lsm::ValueLayout layout(s.opts);
+  const auto make = [&](const std::vector<double>& values) {
+    std::vector<Row> rows(values.size());
+    for (size_t i = 0; i < values.size(); ++i) {
+      rows[i].key = "k" + std::to_string(1000 + i);
+      rows[i].attrs = {values[i]};
+      bit_lsm::EncodeValue(layout, rows[i].attrs, "payload", rows[i].value);
+    }
+    return rows;
+  };
+  std::vector<double> dataset(40);
+  for (size_t i = 0; i < dataset.size(); ++i) dataset[i] = i;
+  const std::vector<Row> all = make(dataset);
+  auto policy =
+      std::make_shared<BinPolicy>(PolicyOf(s, Ptrs(all, 0, all.size())));
+  const std::vector<Row> sst = make({5, 15, 25, 35});
+  const std::string blob = ForkBlob(s, Ptrs(sst, 0, sst.size()), policy);
+  rocksdb::Slice slice(blob);
+  bit_lsm::SABIReader reader(slice);
+  for (uint32_t b = 0; b < 4; ++b)
+    Check(reader.BinCardinality(b) == 1, "one-value bins: setup is not 1:1");
+  for (double lo = 0; lo < 40; ++lo) {
+    const BitLSMQuery q(std::vector<QueryCondition>{
+        {0, CompareOp::GREATER_EQUAL, lo}, {0, CompareOp::LESS, lo + 12}});
+    const auto c = experiment::ComputeSabiCandidates(
+        reader, bit_lsm::EncodeQuery(q, s.opts));
+    for (uint32_t row = 0; row < sst.size(); ++row)
+      if (q.CheckCondition(sst[row].value, layout))
+        Check(!c.skipped && c.rows.contains(row),
+              "one-value bins: missed a matching row at lo " +
+                  std::to_string(lo));
+  }
+}
+
 // 3. Abort paths.
 
 bool AbortsInChild(const std::function<void()>& fn) {
@@ -362,6 +404,9 @@ int main() {
                                shuffled.begin() + (f + 1) * 5000);
     CheckGlobalCorrectness(s, rows, random_ssts, s.name + "/uncorrelated");
   }
+
+  std::cout << "[one-value bins]\n";
+  CheckOneValueBins();
 
   std::cout << "[abort paths]\n";
   const Schema s = TaxiLike();
