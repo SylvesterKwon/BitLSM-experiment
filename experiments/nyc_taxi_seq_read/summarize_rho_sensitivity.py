@@ -45,10 +45,10 @@ DEFAULT_RHO = 0.001
 HZ = 100  # USER_HZ for /proc/<pid>/task/<tid>/stat ticks
 
 READ_PATTERN = re.compile(
-    r"^read_seq_sel[\d.e+-]+?_k(\d+)_r\d+_bitlsm_rho([\d.]+)_read_log\.csv$")
+    r"^read_seq_sel[\d.e+-]+?_k(\d+)_r\d+_bitlsm_rho([\d.e+-]+)_read_log\.csv$")
 CANDIDATE_PATTERN = re.compile(
-    r"^read_seq_sel[\d.e+-]+?_k(\d+)_r\d+_bitlsm_rho([\d.]+)_candidates\.csv$")
-WRITE_PATTERN = re.compile(r"^(.+)_(no-index|bitlsm_rho[\d.]+)_write_log\.csv$")
+    r"^read_seq_sel[\d.e+-]+?_k(\d+)_r\d+_bitlsm_rho([\d.e+-]+)_candidates\.csv$")
+WRITE_PATTERN = re.compile(r"^(.+)_(no-index|bitlsm_rho[\d.e+-]+)_write_log\.csv$")
 
 QUERY_COLUMNS = [
     "c", "rho", "query_id", "filter_attrs", "latency_ms", "records_matched",

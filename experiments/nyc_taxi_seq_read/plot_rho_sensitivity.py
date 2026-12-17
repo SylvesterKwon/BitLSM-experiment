@@ -5,6 +5,9 @@ Reads the CSVs summarize_rho_sensitivity.py writes. The two rows are separate
 single-column images of one geometry, to be stacked as subfigures. Every panel
 has a log rho x-axis, coarse on the left and fine on the right, with a dotted
 line at the default rho = 0.001. Only the ingest row carries the rho axis label.
+A rho below EXACT_BELOW is the exact arm (every distinct value in its own bin).
+It is drawn past an axis break right of the finest sweep rho and joined to
+that point by a dotted line.
   rho_sensitivity_query.pdf   median query latency per predicate count c, and
                               median candidate-to-match ratio per c, 1 when
                               every candidate matches
@@ -41,7 +44,7 @@ BOX_ASPECT = 0.702        # panel aspect
 
 # Geometry of one row image in inches. The panel size follows from the column
 # width.
-MARGIN_L, MARGIN_R = 0.56, 0.03
+MARGIN_L, MARGIN_R = 0.56, 0.10
 MARGIN_B, MARGIN_B_XLABEL = 0.15, 0.27
 MARGIN_T, MARGIN_T_LEGEND = 0.05, 0.17
 GAP_W = 0.60
@@ -56,6 +59,14 @@ C_MARKERS = {1: "o", 2: "s", 3: "D", 4: "^"}
 INGEST_COLOR = "#E04040"  # the BitLSM method colour of the other figures
 
 DEFAULT_RHO = 0.001
+
+# The exact arm: 1/rho exceeds every attribute's per-SST distinct count. It is
+# plotted at x = finest sweep rho / EXACT_GAP, past a break centred between the
+# two in log x; BREAK_HALF is the x ratio from that centre to each break mark.
+EXACT_BELOW = 1e-5
+EXACT_GAP = 5.0
+EXACT_LABEL = "Exact"
+BREAK_HALF = 1.2
 
 QUERY_PANELS = [
     ("{stat}_latency_ms", "{Stat} query\nlatency (ms)"),
@@ -98,15 +109,36 @@ def load_ingest(summary_dir):
     return arms, base
 
 
+def split_rhos(rhos):
+    """(sweep rhos ascending, exact rho or None)."""
+    sweep = sorted(r for r in rhos if r >= EXACT_BELOW)
+    exact = sorted(r for r in rhos if r < EXACT_BELOW)
+    if len(exact) > 1:
+        raise SystemExit(f"more than one rho below {EXACT_BELOW:g}: {exact}")
+    return sweep, (exact[0] if exact else None)
+
+
+def exact_x(sweep):
+    """x position of the exact arm."""
+    return min(sweep) / EXACT_GAP
+
+
 def style_rho_axis(ax, rhos, label_all=False, decades=False, xlabel=True):
     """Log rho axis, coarse on the left and fine on the right.
     Every sampled rho gets a tick. By default every other one is labelled.
-    decades=True labels only the decades. label_all labels them all."""
+    decades=True labels only the decades. label_all labels them all.
+    The exact arm's tick, past the break, is always labelled EXACT_LABEL."""
+    sweep, exact = split_rhos(rhos)
+    ticks = list(sweep)
+    finest = min(sweep)
+    if exact is not None:
+        ticks.append(exact_x(sweep))
+        finest = exact_x(sweep)
     ax.set_xscale("log")
-    ax.set_xlim(max(rhos) * 1.35, min(rhos) / 1.35)   # inverted: fine to the right
-    ax.xaxis.set_major_locator(mticker.FixedLocator(rhos))
+    ax.set_xlim(max(sweep) * 1.35, finest / 1.35)   # inverted: fine to the right
+    ax.xaxis.set_major_locator(mticker.FixedLocator(ticks))
     ax.xaxis.set_minor_locator(mticker.NullLocator())
-    shown = sorted(rhos, reverse=True)
+    shown = sorted(sweep, reverse=True)
     if decades:
         shown = [r for r in shown
                  if abs(math.log10(r) - round(math.log10(r))) < 1e-9]
@@ -114,12 +146,47 @@ def style_rho_axis(ax, rhos, label_all=False, decades=False, xlabel=True):
         shown = shown[::2]
 
     def fmt(v, _):
+        if exact is not None and abs(math.log(v / exact_x(sweep))) < 1e-6:
+            return EXACT_LABEL
         hit = [r for r in shown if abs(math.log(v / r)) < 1e-6]
         return f"{hit[0]:g}" if hit else ""
     ax.xaxis.set_major_formatter(mticker.FuncFormatter(fmt))
     if xlabel:
         ax.set_xlabel(r"$\rho$  (coarse $\rightarrow$ fine)")
     ax.tick_params(which="both", top=False, right=False)
+
+
+def draw_axis_break(ax, sweep):
+    """A '//' mark on the bottom and top spines between the finest sweep rho
+    and the exact arm, each over a gap cut into the spine."""
+    mid = math.sqrt(min(sweep) * exact_x(sweep))
+    xs = [mid * BREAK_HALF, mid / BREAK_HALF]
+    trans = ax.get_xaxis_transform()   # x in data, y in axes fraction
+    for y in (0.0, 1.0):
+        ax.plot(xs, [y, y], color="white", linewidth=2.0,
+                solid_capstyle="butt", transform=trans, clip_on=False,
+                zorder=4)
+        ax.plot(xs, [y, y], linestyle="none", marker=[(-1, -1.8), (1, 1.8)],
+                markersize=3.0, markeredgewidth=0.5, color="black",
+                transform=trans, clip_on=False, zorder=5)
+
+
+def plot_series(ax, points, axis_rhos, label=None, **style):
+    """points is {rho: y}. Sweep points as one line in the given style; the
+    exact arm as a marker past the break, joined to the finest sweep point by
+    a dotted line."""
+    sweep, exact = split_rhos(axis_rhos)
+    xs = [r for r in sweep if r in points]
+    ax.plot(xs, [points[r] for r in xs], label=label, **style)
+    if exact is None or exact not in points or not xs:
+        return
+    x_end = exact_x(sweep)
+    ax.plot([xs[0], x_end], [points[xs[0]], points[exact]], linestyle=":",
+            color=style.get("color"), linewidth=style.get("linewidth"),
+            zorder=style.get("zorder"))
+    ax.plot([x_end], [points[exact]], linestyle="none",
+            marker=style.get("marker"), markersize=style.get("markersize"),
+            color=style.get("color"), zorder=style.get("zorder"))
 
 
 def log_y(ax):
@@ -151,10 +218,13 @@ def row_figure(rhos, ylabels, legend=False, xlabel=True):
                         right=1 - MARGIN_R / COLUMN_W,
                         bottom=margin_b / fig_h, top=1 - margin_t / fig_h,
                         wspace=GAP_W / panel_w)
+    sweep, exact = split_rhos(rhos)
     for ax, ylabel in zip(axes, ylabels):
         ax.axvline(DEFAULT_RHO, color="#5A5A5A", linewidth=0.5,
                    linestyle=":", zorder=1)
         style_rho_axis(ax, rhos, decades=True, xlabel=False)
+        if exact is not None:
+            draw_axis_break(ax, sweep)
         ax.set_ylabel(ylabel)
         ax.yaxis.set_label_coords(-YLABEL_X / panel_w, 0.5)
     if xlabel:
@@ -182,11 +252,11 @@ def plot_query_row(cells, out_dir, stat):
     for ax, (col, _) in zip(axes, QUERY_PANELS):
         col = col.format(stat=stat)
         for c in counts:
-            xs = [r for r in rhos if (c, r) in cells]
-            ax.plot(xs, [cells[(c, r)][col] for r in xs],
-                    marker=C_MARKERS.get(c, "o"), markersize=1.6,
-                    linewidth=1.0, color=C_COLORS.get(c, "#5A5A5A"),
-                    label=f"c = {c}", zorder=3)
+            points = {r: cells[(c, r)][col] for r in rhos if (c, r) in cells}
+            plot_series(ax, points, rhos, label=f"c = {c}",
+                        marker=C_MARKERS.get(c, "o"), markersize=1.6,
+                        linewidth=1.0, color=C_COLORS.get(c, "#5A5A5A"),
+                        zorder=3)
         log_y(ax)
     axes[1].set_ylim(bottom=0.6)
     # The c legend on one row above the panels.
@@ -206,8 +276,9 @@ def plot_ingest_row(arms, out_dir):
     fig, axes = row_figure(rhos, [ylabel for _, ylabel in INGEST_PANELS])
     for ax, (col, _) in zip(axes, INGEST_PANELS):
         ys = [arms[r][col] for r in rhos]
-        ax.plot(rhos, ys, marker="o", markersize=1.6, linewidth=1.0,
-                color=INGEST_COLOR, zorder=3)
+        plot_series(ax, {r: arms[r][col] for r in rhos}, rhos, marker="o",
+                    markersize=1.6, linewidth=1.0, color=INGEST_COLOR,
+                    zorder=3)
         # From 1, the No Index level, whatever the panel's own range.
         lo, hi = min(ys + [1.0]), max(ys)
         ax.set_ylim(lo - 0.15 * (hi - lo), hi + 0.15 * (hi - lo))
